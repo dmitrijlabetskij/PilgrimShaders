@@ -70,6 +70,7 @@ void main() {
 #elif defined(FRAGMENT_SHADER)
 
 uniform sampler2D colortex0;
+uniform int isEyeInWater;
 #if defined(GOD_RAYS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
@@ -78,7 +79,6 @@ uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 uniform float blindness;
 uniform float darknessFactor;
-uniform int isEyeInWater;
 
 in vec2 vScreenUV;
 in vec3 vWorldRay;
@@ -234,6 +234,11 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
 layout(location = 0) out vec4 outColor;
 
 void main() {
+    if (isEyeInWater == 2) {
+        // Vanilla lava fog in the final display color space.
+        outColor = vec4(vec3(153.0, 25.0, 0.0) / 255.0, 1.0);
+        return;
+    }
     // Pure single-fetch tonemapper when outside the sun cone, or at night / Nether / End
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;

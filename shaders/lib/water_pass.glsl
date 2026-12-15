@@ -308,9 +308,9 @@ void main() {
         portalColor *= 0.85 + 0.30 * clamp01(luma);
 
 #if defined(DIMENSION_NETHER)
-        portalColor = mix(portalColor, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
+        portalColor = mix(portalColor, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist, far));
 #elif defined(DIMENSION_END)
-        portalColor = mix(portalColor, evalEndSky(viewDir, frameTimeCounter), endFogAmount(viewDist));
+        portalColor = mix(portalColor, evalEndFogColor(viewDir), endFogAmount(viewDist));
 #else
         AtmosphereState atmo = unpackAtmosphereVaryings(
             vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,
@@ -360,16 +360,17 @@ void main() {
     lin.skyLight = vLm.y;
     lin.blockLight = vLm.x;
     lin.shadowFactor = 1.0;
-    lin.matId = (vBlockId == BLOCK_EMISSIVE) ? MAT_EMISSIVE : MAT_DEFAULT;
+    lin.matId = (vBlockId == BLOCK_LAVA) ? MAT_LAVA
+              : ((vBlockId == BLOCK_EMISSIVE) ? MAT_EMISSIVE : MAT_DEFAULT);
     lin.handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
     lin.nightVision = nightVision;
 
   #if defined(DIMENSION_NETHER)
     vec3 lit = shadeNetherOrEndSurface(lin, false, fogColor);
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist, far));
   #else
     vec3 lit = shadeNetherOrEndSurface(lin, true, fogColor);
-    lit = mix(lit, evalEndSky(viewDir, frameTimeCounter), endFogAmount(viewDist));
+    lit = mix(lit, evalEndFogColor(viewDir), endFogAmount(viewDist));
   #endif
     float alpha = (vIsWater > 0.5) ? 0.65 : glassAlpha;
     outColor0 = composeTranslucent(lit, alpha);
@@ -446,8 +447,9 @@ void main() {
         lin.skyLight = vLm.y;
         lin.blockLight = vLm.x;
         lin.shadowFactor = shadowFactor;
-        lin.matId = (vBlockId == BLOCK_EMISSIVE) ? MAT_EMISSIVE
-                  : (isIce ? MAT_DEFAULT : MAT_SPECULAR);
+        lin.matId = (vBlockId == BLOCK_LAVA) ? MAT_LAVA
+                  : ((vBlockId == BLOCK_EMISSIVE) ? MAT_EMISSIVE
+                  : (isIce ? MAT_DEFAULT : MAT_SPECULAR));
         lin.handLightLevel = handLightLevel;
         lin.nightVision = nightVision;
 

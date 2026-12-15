@@ -38,6 +38,7 @@ const int MAT_SPECULAR    = 3;
 const int MAT_SKIN_ENTITY = 4;
 const int MAT_HAND        = 5;
 const int MAT_GROUND_FOLIAGE = 6;
+const int MAT_LAVA        = 7;
 
 // --- Block Properties IDs (Matching block.properties) ---
 const int BLOCK_WATER           = 10001;
@@ -48,5 +49,6 @@ const int BLOCK_SPECULAR        = 10005;
 const int BLOCK_GLASS           = 10006;
 const int BLOCK_PORTAL          = 10007;
 const int BLOCK_ICE             = 10008;
+const int BLOCK_LAVA            = 10009;
 
 #endif // LIB_SETTINGS_GLSL

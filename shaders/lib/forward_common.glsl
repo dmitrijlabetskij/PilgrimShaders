@@ -200,9 +200,9 @@ void main() {
         lit += albedoLinear * 1.1;
     }
   #if defined(DIMENSION_NETHER)
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist, far));
   #elif defined(DIMENSION_END)
-    lit = mix(lit, vec3(0.08, 0.04, 0.12), endFogAmount(viewDist));
+    lit = mix(lit, evalEndFogColor(viewDir), endFogAmount(viewDist));
   #else
     AtmosphereState atmo = unpackAtmosphereVaryings(
         vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,
@@ -243,11 +243,11 @@ void main() {
 #if defined(DIMENSION_NETHER)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, false, fogColor);
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist, far));
 #elif defined(DIMENSION_END)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, true, fogColor);
-    lit = mix(lit, vec3(0.08, 0.04, 0.12), endFogAmount(viewDist));
+    lit = mix(lit, evalEndFogColor(viewDir), endFogAmount(viewDist));
 #else
     AtmosphereState atmo = unpackAtmosphereVaryings(
         vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,

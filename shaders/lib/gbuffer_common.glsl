@@ -79,6 +79,8 @@ void main() {
         matId = MAT_FOLIAGE;
     } else if (blockId == BLOCK_EMISSIVE) {
         matId = MAT_EMISSIVE;
+    } else if (blockId == BLOCK_LAVA) {
+        matId = MAT_LAVA;
     } else if (blockId == BLOCK_SPECULAR || blockId == BLOCK_ICE) {
         matId = MAT_SPECULAR;
     }

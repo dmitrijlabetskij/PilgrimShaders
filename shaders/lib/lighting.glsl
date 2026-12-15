@@ -58,13 +58,21 @@ bool isFoliageMaterial(int matId) {
     return matId == MAT_FOLIAGE || matId == MAT_GROUND_FOLIAGE;
 }
 
+vec3 shadeNetherLava(vec3 albedoLinear) {
+    vec3 emission = albedoLinear * vec3(0.68, 0.68, 0.55);
+    // Keep the red base bright as the animated yellow streaks approach their peak.
+    emission.gb /= 1.0 + 4.0 * emission.g;
+    return emission;
+}
+
 vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
     vec3 N = inData.worldNormal;
     vec3 L = atmo.shadowLightDir;
     vec3 V = -inData.viewDir; // Toward camera
 
     bool isFoliage  = isFoliageMaterial(inData.matId);
-    bool isEmissive = (inData.matId == MAT_EMISSIVE);
+    bool isLava     = (inData.matId == MAT_LAVA);
+    bool isEmissive = (inData.matId == MAT_EMISSIVE) || isLava;
     bool isSpecular = (inData.matId == MAT_SPECULAR);
     bool isHand     = (inData.matId == MAT_HAND);
 
@@ -147,25 +155,35 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
         color += spec * mix(vec3(1.0), inData.albedoLinear, isSpecular ? 0.5 : 0.0) + skyRefl;
     }
 
-    // Self-emission for glowstone, torches, lava, froglights, sea lanterns
+    // Self-emission for glowstone, torches, lava, froglights, and sea lanterns
     if (isEmissive) {
         float luma = luminance(inData.albedoLinear);
         float emitMask = smoothstep(0.06, 0.32, luma);
         color += inData.albedoLinear * (emitMask * 2.40);
     }
 
+    // Lava's pale streaks carry more green than its orange base.
+    // Roll off those bright peaks before tonemapping, preserving their hue.
+    const float lavaPeakStart = 0.42;
+    if (isLava && color.g > lavaPeakStart) {
+        float peak = color.g - lavaPeakStart;
+        float compressed = lavaPeakStart + peak / (1.0 + 0.85 * peak);
+        color *= compressed / color.g;
+    }
+
     return color;
 }
 
 vec3 getNetherFogAndSkyColor(vec3 fogCol) {
-    vec3 safeFog = max(fogCol, vec3(0.0));
-    float maxComp = max(safeFog.r, max(safeFog.g, safeFog.b));
-    vec3 biomeNorm = (maxComp > 0.01) ? (safeFog / maxComp) : vec3(1.0, 0.28, 0.08);
-    // Dark subterranean void: deep, subtle tinting without washed-out background glow
-    return biomeNorm * 0.006 + vec3(0.002, 0.001, 0.001);
+    return srgbToLinear(fogCol);
 }
 
 vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
+    if (inData.matId == MAT_LAVA) {
+        vec3 albedo = inData.albedoLinear;
+        return isEnd ? albedo * (0.72 / (1.0 + 3.05 * luminance(albedo))) : shadeNetherLava(albedo);
+    }
+
     vec3 N = inData.worldNormal;
     float hemi = N.y * 0.5 + 0.5;
     bool isHand = (inData.matId == MAT_HAND);

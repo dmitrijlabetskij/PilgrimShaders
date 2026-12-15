@@ -448,18 +448,25 @@ vec3 applyOverworldMediumAndFog(
     return color * mix(1.0, exp(-viewDist * 0.18), blind);
 }
 
-float netherFogAmount(float viewDist) {
-    return clamp01(1.0 - exp(-max(viewDist - 64.0, 0.0) * 0.005 * FOG_DENSITY));
+float netherFogAmount(float viewDist, float renderDistance) {
+    // Minecraft Java 1.21.1 thick fog uses spherical distance and caps visibility at 96 blocks.
+    float fogStart = renderDistance * 0.05;
+    float fogEnd = min(renderDistance * 0.5, 96.0);
+    return smoothstep(fogStart, fogEnd, viewDist);
 }
 
 float endFogAmount(float viewDist) {
     return clamp01(1.0 - exp(-viewDist * 0.008 * FOG_DENSITY));
 }
 
-// Deep violet/nebula sky for The End (0 texture reads)
+vec3 evalEndFogColor(vec3 viewDir) {
+    float elevation = smoothstep(0.0, 0.85, abs(viewDir.y));
+    return mix(vec3(0.055, 0.022, 0.095), vec3(0.012, 0.006, 0.028), elevation);
+}
+
+// Stars and nebula are visible only where no geometry occludes the sky.
 vec3 evalEndSky(vec3 viewDir, float timeSec) {
-    float elev = abs(viewDir.y);
-    vec3 base = mix(vec3(0.055, 0.022, 0.095), vec3(0.012, 0.006, 0.028), smoothstep(0.0, 0.85, elev));
+    vec3 base = evalEndFogColor(viewDir);
     float neb = cloudFbm(viewDir.xz / (abs(viewDir.y) + 0.45) * 1.4 + vec2(timeSec * 0.003, 0.0));
     base += vec3(0.11, 0.04, 0.20) * smoothstep(0.45, 0.85, neb) * 0.65;
 

@@ -205,11 +205,11 @@ void main() {
 #if defined(DIMENSION_NETHER)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, false, fogColor);
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist, far));
 #elif defined(DIMENSION_END)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, true, fogColor);
-    lit = mix(lit, evalEndSky(viewDir, frameTimeCounter), endFogAmount(viewDist));
+    lit = mix(lit, evalEndFogColor(viewDir), endFogAmount(viewDist));
 #else
     float distantShade = 1.0;
     // Skip shadow sampling completely inside sealed caves (skyLight <= 0.02)
@@ -237,7 +237,7 @@ void main() {
         );
 
         float radiusSq = dot(shadowClip.xy, shadowClip.xy);
-        if (matId != MAT_EMISSIVE && radiusSq > 0.78 * 0.78) {
+        if (matId != MAT_EMISSIVE && matId != MAT_LAVA && radiusSq > 0.78 * 0.78) {
             // Skylight alone leaves exposed foliage as bright as the terrain.
             // Approximate occlusion by material and orientation beyond the map.
             float faceShade = 0.75 + 0.25 * max(worldNormal.y, 0.0)
