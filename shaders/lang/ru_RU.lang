@@ -1,4 +1,12 @@
 # Russian localization for Iris Shader Options
+screen.SHADOWS=Тени
+screen.EFFECTS=Эффекты
+screen.COLOR=Цвет и туман
+option.SHADOW_PCSS=Фильтр теней
+option.SHADOW_PCSS.comment=PCF даёт чёткий край. PCSS расширяет полутень с расстоянием до объекта, но может давать зерно. При одной выборке всегда используется PCF.
+value.SHADOW_PCSS.0=Чёткие (PCF)
+value.SHADOW_PCSS.1=Мягкие (PCSS)
+
 option.SHADOW_SAMPLES=Качество теней (выборки PCF)
 option.SHADOW_SAMPLES.comment=Количество аппаратных 2x2 PCF выборок на пиксель. 1 = Макс. FPS, 2 = Быстро, 3 = Сглаженные (Рекомендуется), 4 = Мягкие.
 option.SHADOW_SAMPLES.1=1 выборка (Ультра FPS)

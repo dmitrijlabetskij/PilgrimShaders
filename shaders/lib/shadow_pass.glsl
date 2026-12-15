@@ -1,6 +1,11 @@
 #ifndef LIB_SHADOW_PASS_GLSL
 #define LIB_SHADOW_PASS_GLSL
 
+#if defined(VERTEX_SHADER) && defined(IRIS_FEATURE_CUSTOM_IMAGES) && !defined(SHADOW_SOLID) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#extension GL_ARB_shader_image_load_store : require
+#define WRITE_ICE_BOUNDARIES
+#endif
+
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/iris_compat.glsl"
@@ -44,6 +49,13 @@ uniform int renderStage;
 flat out int vIsEntity;
 out vec3 vEntityFeetPos;
 #endif
+#ifdef WRITE_ICE_BOUNDARIES
+#include "/lib/ice_thickness.glsl"
+in vec4 at_midBlock;
+in vec3 vaNormal;
+uniform vec3 cameraPosition;
+layout(r32ui) uniform coherent uimage3D iceBoundaryImage;
+#endif
 out vec2 vUv;
 
 void main() {
@@ -71,6 +83,18 @@ void main() {
     }
 
     vec3 modelPos = vaPosition + chunkOffset;
+#ifdef WRITE_ICE_BOUNDARIES
+    if (blockId == BLOCK_ICE && (gl_VertexID & 3) == 0) {
+        vec3 center = modelPos + at_midBlock.xyz * (1.0 / 64.0) + fract(cameraPosition);
+        ivec3 cell = ivec3(floor(center)) + ICE_GRID_ORIGIN;
+        if (iceGridContains(cell)) {
+            int axis = iceMajorAxis(vaNormal);
+            uint face = iceFaceBit(axis, vaNormal[axis] > 0.0);
+            imageAtomicOr(iceBoundaryImage, iceFaceTexel(cell), face << iceFaceShift(cell));
+            memoryBarrier();
+        }
+    }
+#endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
 
   #ifdef MC_RENDER_STAGE_ENTITIES

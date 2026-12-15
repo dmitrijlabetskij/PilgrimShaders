@@ -65,7 +65,6 @@ void main() {
     vAtmoAmbGround = atmo.ambientGroundColor;
     vAtmoSunDir    = atmo.sunDir;
     vAtmoShadowDir = atmo.shadowLightDir;
-
     mat4 shadowVP = shadowProjection * shadowModelView;
     vShadowC0 = shadowVP[0];
     vShadowC1 = shadowVP[1];
@@ -80,8 +79,10 @@ void main() {
 
 /* const int colortex0Format = R11F_G11F_B10F; */
 /* const int colortex1Format = RGBA8; */
+/* const int colortex4Format = R11F_G11F_B10F; */
 const bool colortex0Clear = true;
 const bool colortex1Clear = true;
+const bool colortex4Clear = false;
 const bool colortex0MipmapEnabled = false;
 const bool colortex1MipmapEnabled = false;
 const float shadowDistanceRenderMul = 1.0;
@@ -124,8 +125,16 @@ flat in vec4 vShadowC2;
 flat in vec4 vShadowC3;
 #endif
 
-/* RENDERTARGETS: 0 */
+/* RENDERTARGETS: 0,4 */
 layout(location = 0) out vec4 outColor0;
+
+layout(location = 1) out vec4 outOpaqueColor;
+
+void writeOpaqueScene(vec3 color) {
+    vec3 hdrColor = max(color, vec3(0.0));
+    outColor0 = vec4(hdrColor, 1.0);
+    outOpaqueColor = vec4(hdrColor, 1.0);
+}
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
@@ -161,7 +170,7 @@ void main() {
         skyColor *= (1.0 - blindSky);
         // Micro-dither breaks 5-bit blue mantissa stepping in R11F_G11F_B10F sky gradients
         skyColor *= 1.0 + ignCentered(gl_FragCoord.xy) * (1.0 / 64.0);
-        outColor0 = vec4(max(skyColor, vec3(0.0)), 1.0);
+        writeOpaqueScene(skyColor);
         return;
     }
 
@@ -196,26 +205,26 @@ void main() {
 #if defined(DIMENSION_NETHER)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, false, fogColor);
-    float netherFog = clamp01(1.0 - exp(-max(viewDist - 64.0, 0.0) * 0.005 * FOG_DENSITY));
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFog);
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
 #elif defined(DIMENSION_END)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, true, fogColor);
-    float endFog = clamp01(1.0 - exp(-viewDist * 0.008 * FOG_DENSITY));
-    lit = mix(lit, evalEndSky(viewDir, frameTimeCounter), endFog);
+    lit = mix(lit, evalEndSky(viewDir, frameTimeCounter), endFogAmount(viewDist));
 #else
+    float distantShade = 1.0;
     // Skip shadow sampling completely inside sealed caves (skyLight <= 0.02)
     // or on first-person hand (matId == MAT_HAND) to avoid third-person self-shadow jitter
-    if (skyLight <= 0.02 || matId == MAT_HAND) {
+    if (skyLight <= SKYLIGHT_CUTOFF || matId == MAT_HAND) {
         lin.shadowFactor = (matId == MAT_HAND) ? smoothstep(0.40, 0.95, skyLight) : 0.0;
     } else {
         mat4 shadowVP = mat4(vShadowC0, vShadowC1, vShadowC2, vShadowC3);
         float NdotL = dot(worldNormal, atmo.shadowLightDir);
-        bool isFoliage = (matId == MAT_FOLIAGE);
+        bool isFoliage = isFoliageMaterial(matId);
+        vec4 shadowClip = shadowVP * vec4(feetPos, 1.0);
         lin.shadowFactor = sampleShadowMap(
             shadowtex0,
             shadowtex1,
-            feetPos,
+            shadowClip,
             worldNormal,
             NdotL,
             shadowVP,
@@ -223,11 +232,25 @@ void main() {
             float(shadowMapResolution),
             gl_FragCoord.xy,
             atmo.shadowFade,
+            skyLight,
             isFoliage
         );
+
+        float radiusSq = dot(shadowClip.xy, shadowClip.xy);
+        if (matId != MAT_EMISSIVE && radiusSq > 0.78 * 0.78) {
+            // Skylight alone leaves exposed foliage as bright as the terrain.
+            // Approximate occlusion by material and orientation beyond the map.
+            float faceShade = 0.75 + 0.25 * max(worldNormal.y, 0.0)
+                                   - 0.07 * max(-worldNormal.y, 0.0);
+            float materialShade = isFoliage ? faceShade * 0.84 : faceShade;
+            if (matId == MAT_GROUND_FOLIAGE) {
+                materialShade = 0.58;
+            }
+            distantShade = mix(1.0, materialShade, shadowMapFade(sqrt(radiusSq)));
+        }
     }
 
-    vec3 lit = shadeOverworldSurface(lin, atmo);
+    vec3 lit = shadeOverworldSurface(lin, atmo) * distantShade;
     lit = applyOverworldMediumAndFog(
         lit, viewDir, feetPos, viewDist, far, atmo, cameraPosition.y,
         isEyeInWater, blindness, darknessFactor
@@ -243,7 +266,7 @@ void main() {
 #endif
 
     lit *= 1.0 + ignCentered(gl_FragCoord.xy) * (1.0 / 64.0);
-    outColor0 = vec4(max(lit, vec3(0.0)), 1.0);
+    writeOpaqueScene(lit);
 }
 
 #endif // VERTEX_SHADER / FRAGMENT_SHADER

@@ -35,7 +35,7 @@ def expand_includes(
         line = raw_line
         if extra_defines:
             for key, val in extra_defines.items():
-                if line.lstrip().startswith(f"#define {key}"):
+                if line.split(maxsplit=2)[:2] == ["#define", key]:
                     if val == "UNDEF":
                         line = f"// disabled for variant test: {key}"
                     else:
@@ -48,60 +48,55 @@ def expand_includes(
     return "\n".join(lines_out) + "\n"
 
 
-def run_glslang(source: str, stage: str, vulkan: bool, tmp_dir: pathlib.Path, label: str) -> None:
-    ext = "frag" if stage == "frag" else "vert"
-    tmp_file = tmp_dir / f"{label.replace('/', '_')}.{ext}"
-    tmp_file.write_text(source, encoding="utf-8")
-
-    cmd = ["glslangValidator", "-S", stage]
-    if vulkan:
-        spv_out = tmp_file.with_suffix(".spv")
-        cmd.extend(["-V", "-o", str(spv_out)])
-    cmd.append(str(tmp_file))
-
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+def run_glslang(label: str, *args: str | pathlib.Path) -> None:
+    cmd = ["glslangValidator", *args]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        sys.exit("glslangValidator not found. Install glslang-tools or add it to PATH.")
     if res.returncode != 0:
-        print(f"[FAIL] {label} ({'Vulkan' if vulkan else 'Iris GLSL 330'})")
+        print(f"[FAIL] {label}")
         print(res.stdout)
         print(res.stderr)
         sys.exit(1)
 
 
 def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
-    shader_files = sorted(
-        list(SHADERS_DIR.rglob("*.vsh")) + list(SHADERS_DIR.rglob("*.fsh"))
-    )
-    if not shader_files:
+    programs = {p.with_suffix("") for ext in ("*.vsh", "*.fsh") for p in SHADERS_DIR.rglob(ext)}
+    if not programs:
         raise RuntimeError("No .vsh or .fsh files found in shaders/")
 
-    for path in shader_files:
-        rel = path.relative_to(ROOT).as_posix()
-        stage = "vert" if path.suffix == ".vsh" else "frag"
-        expanded = expand_includes(path)
-        run_glslang(expanded, stage, vulkan=False, tmp_dir=tmp_dir, label=rel)
+    def link(program: pathlib.Path, options: dict[str, str] | None = None,
+             macros: list[str] | None = None) -> None:
+        # Link matching stages to catch varying and uniform interface mismatches.
+        sources = []
+        for ext, stage in [(".vsh", ".vert"), (".fsh", ".frag")]:
+            source = expand_includes(program.with_suffix(ext), options, macros)
+            path = tmp_dir / (program.name + stage)
+            path.write_text(source, encoding="utf-8")
+            sources.append(path)
+        run_glslang(f"{program.relative_to(ROOT)} {options or {}} {macros or []}", "-l", *sources)
 
-    # Also test key setting permutations on deferred & water passes
+    for program in sorted(programs):
+        link(program)
+
+    # Iris provides this macro externally. It has no #define to replace in settings.
+    link(SHADERS_DIR / "shadow", macros=["MC_RENDER_STAGE_ENTITIES 12"])
+    for name in ("shadow", "gbuffers_water"):
+        link(SHADERS_DIR / name, macros=["IRIS_FEATURE_CUSTOM_IMAGES"])
     variants = [
         {"SHADOW_SAMPLES": "1", "TONEMAP_MODE": "1"},
-        {"SHADOW_SAMPLES": "2", "MC_RENDER_STAGE_ENTITIES": "12"},
-        {"SHADOW_SAMPLES": "4", "CLOUDS_ENABLED": "UNDEF", "WAVE_ANIMATION": "UNDEF", "DYNAMIC_HANDLIGHT": "UNDEF", "GOD_RAYS": "UNDEF"},
+        {"SHADOW_SAMPLES": "2"},
+        {"SHADOW_SAMPLES": "4", "CLOUDS_ENABLED": "UNDEF", "WAVE_ANIMATION": "UNDEF",
+         "DYNAMIC_HANDLIGHT": "UNDEF", "GOD_RAYS": "UNDEF"},
     ]
-    for idx, defs in enumerate(variants):
-        for rel_name, stage in [
-            ("deferred.fsh", "frag"),
-            ("gbuffers_water.fsh", "frag"),
-            ("gbuffers_entities_translucent.fsh", "frag"),
-            ("gbuffers_terrain.vsh", "vert"),
-            ("shadow.vsh", "vert"),
-            ("shadow.fsh", "frag"),
-            ("final.vsh", "vert"),
-            ("final.fsh", "frag"),
-        ]:
-            p = SHADERS_DIR / rel_name
-            expanded = expand_includes(p, extra_defines=defs)
-            run_glslang(expanded, stage, vulkan=False, tmp_dir=tmp_dir, label=f"variant{idx}_{rel_name}")
+    variants.extend({"SHADOW_PCSS": "1", "SHADOW_SAMPLES": str(taps)} for taps in (2, 3, 4))
+    for options in variants:
+        for name in ("deferred", "gbuffers_water", "gbuffers_entities_translucent",
+                     "gbuffers_terrain", "shadow", "final"):
+            link(SHADERS_DIR / name, options)
 
-    return len(shader_files)
+    return len(programs) * 2
 
 
 def validate_vulkan_portability(tmp_dir: pathlib.Path) -> None:
@@ -145,9 +140,10 @@ void main() {
     AtmosphereState atmo = buildAtmosphere(ubo.sunDir, ubo.shadowDir, ubo.rainStrength);
     vec3 viewDir = normalize(inFeetPos + wave + vec3(0.0, 0.0, 1.0));
     float sh = sampleShadowMap(
-        uShadowTex, uShadowDepthTex, inFeetPos, decN, dot(decN, atmo.shadowLightDir),
+        uShadowTex, uShadowDepthTex, ubo.shadowProj * ubo.shadowView * vec4(inFeetPos, 1.0),
+        decN, dot(decN, atmo.shadowLightDir),
         ubo.shadowProj * ubo.shadowView, 96.0, 1024.0,
-        gl_FragCoord.xy, atmo.shadowFade, matId == MAT_FOLIAGE
+        gl_FragCoord.xy, atmo.shadowFade, skyL, matId == MAT_FOLIAGE
     );
 
     LightingInputs lin;
@@ -184,7 +180,9 @@ void main() {
         else:
             lines.append(line)
     expanded_vk = "\n".join(lines) + "\n"
-    run_glslang(expanded_vk, "frag", vulkan=True, tmp_dir=tmp_dir, label="vulkan_core_lib_test")
+    source = tmp_dir / "vulkan_core_lib_test.frag"
+    source.write_text(expanded_vk, encoding="utf-8")
+    run_glslang("Vulkan core", "-V", "-o", source.with_suffix(".spv"), source)
 
 
 def verify_packing_math() -> None:
@@ -239,7 +237,7 @@ def main() -> None:
         tmp_dir = pathlib.Path(tmp)
         count = validate_iris_shaders(tmp_dir)
         validate_vulkan_portability(tmp_dir)
-        print(f"[OK] Validated {count} Iris shader files (+ option variants), RGBA8 packing math, and Vulkan GLSL 450 SPIR-V core (/lib/*).")
+        print(f"[OK] Compiled and linked {count} Iris shader files (+ variants), RGBA8 packing math, and Vulkan GLSL 450 SPIR-V core (/lib/*).")
 
 
 if __name__ == "__main__":

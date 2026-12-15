@@ -36,7 +36,7 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
 
     float sunY = atmo.sunDir.y;
     atmo.dayFactor = smoothstep(-0.08, 0.22, sunY);
-    atmo.nightFactor = smoothstep(0.06, -0.16, sunY);
+    atmo.nightFactor = 1.0 - smoothstep(-0.16, 0.06, sunY);
     atmo.sunsetFactor = clamp01(1.0 - abs(sunY - 0.02) * 5.0) * smoothstep(-0.20, -0.02, sunY);
     atmo.shadowFade = smoothstep(0.015, 0.14, atmo.shadowLightDir.y) * (1.0 - 0.80 * atmo.rainStrength);
 
@@ -67,7 +67,7 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     atmo.mieColor  = mix(mieDay, mieSunset, atmo.sunsetFactor) * (1.0 - 0.80 * atmo.rainStrength);
 
     // Direct sun/moon light color (daylight stays crisp; night moonlight is soft and moody)
-    vec3 sunLightNoon   = vec3(1.95, 1.80, 1.58);
+    vec3 sunLightNoon   = vec3(1.95, 1.80, 1.50);
     vec3 sunLightSunset = vec3(1.95, 0.78, 0.30);
     vec3 moonLight      = vec3(0.042, 0.060, 0.105);
     vec3 sunDirect = mix(sunLightSunset, sunLightNoon, smoothstep(0.0, 0.32, max(sunY, 0.0)));
@@ -175,76 +175,124 @@ vec3 evalProceduralStars(vec3 viewDir, AtmosphereState atmo, float timeSec) {
     }
 
     float dist = length(f);
-    float shape = smoothstep(0.42, 0.06, dist);
+    float shape = 1.0 - smoothstep(0.06, 0.42, dist);
     float twinkle = 0.72 + 0.28 * sin(timeSec * (1.8 + fract(h * 73.1) * 3.0) + h * 100.0);
     float temp = fract(h * 41.7);
     vec3 starTint = mix(vec3(1.0, 0.82, 0.68), vec3(0.75, 0.88, 1.0), temp);
     return starTint * (shape * twinkle * starVisibility * 1.45);
 }
 
+#ifdef CLOUDS_ENABLED
+const float CLOUD_BASE = 176.0;
+const float CLOUD_TOP = 244.0;
+const float CLOUD_FAR = 1560.0;
+
+bool intersectCloudLayer(vec3 viewDir, float cameraY, out vec2 interval) {
+    if (abs(viewDir.y) < 1e-5) {
+        interval = vec2(0.0, CLOUD_FAR);
+        return cameraY > CLOUD_BASE && cameraY < CLOUD_TOP;
+    }
+    vec2 planes = (vec2(CLOUD_BASE, CLOUD_TOP) - cameraY) / viewDir.y;
+    interval = vec2(max(0.0, min(planes.x, planes.y)), min(CLOUD_FAR, max(planes.x, planes.y)));
+    return interval.y > interval.x;
+}
+
+vec2 cloudWind(float timeSec) {
+    return vec2(0.0083, 0.0025) * timeSec;
+}
+
+// Returns density and the amount of direct light on the billow. The noise
+// gradient gives a lighting direction without marching another ray to the sun.
+vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float rain, vec3 lightDir, float detailWeight) {
+    float h = clamp01((worldPos.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE));
+    float envelope = smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.59, 1.0, h));
+    vec2 p = worldPos.xz * (1.0 / 105.0) + wind;
+    vec3 mass = valueNoise2DWithGradient(p + vec2(-0.15, 0.27) * h);
+    float cutoff = mix(0.55, 0.35, rain) + 0.16 * h * h;
+    // A wide sample averages both sides of the cloud boundary. Broadening
+    // the density ramp keeps cloud cover when fine noise is filtered out.
+    float filterWidth = 0.085 * (1.0 - detailWeight);
+    if (mass.x + 0.16 * detailWeight + filterWidth <= cutoff) {
+        return vec2(0.0);
+    }
+
+    float contour = mass.x;
+    vec2 gradient = mass.yz;
+    if (detailWeight > 0.0) {
+        const mat2 rotation = mat2(0.80, -0.60, 0.60, 0.80);
+        vec3 billows = valueNoise2DWithGradient(rotation * p * 2.85 + vec2(5.3, 17.1)
+                                              + vec2(0.90, -0.67) * h);
+        contour += (billows.x - 0.5) * (0.32 * detailWeight);
+        gradient += transpose(rotation) * billows.yz * (2.85 * 0.32 * detailWeight);
+    }
+    float density = smoothstep(-filterWidth, 0.19 + filterWidth, contour - cutoff) * envelope;
+
+    float towardLight = -dot(gradient, lightDir.xz);
+    float light = clamp(0.28 + 0.62 * h + 0.46 * towardLight - 0.28 * density, 0.07, 0.96);
+    return vec2(density, light);
+}
+
+vec3 cloudRadiance(float light, float forwardScatter, AtmosphereState atmo) {
+    vec3 ambient = atmo.ambientSkyColor * 0.92 + vec3(luminance(atmo.ambientSkyColor) * 0.38);
+    return ambient + atmo.directLightColor * (light * (0.90 + forwardScatter * 0.30));
+}
+#endif
+
 vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo, float timeSec) {
 #ifndef CLOUDS_ENABLED
     return vec4(0.0);
 #else
-    if (viewDir.y <= 0.015) {
+    vec2 interval;
+    if (!intersectCloudLayer(viewDir, cameraPos.y, interval)) {
         return vec4(0.0);
     }
 
-    // 5-slice pseudo-volumetric cloud slab (flat shaded bases, bright puffy sunlit tops)
-    float domeInvY = 1.0 / (viewDir.y + 0.09);
-    float slabParallax = min(domeInvY, 4.0);
-    vec2 wind = vec2(timeSec * 0.0075, timeSec * 0.0024);
-    vec2 basePos = cameraPos.xz * 0.0020 + viewDir.xz * (1.15 * domeInvY) + wind;
-    vec2 slabOffset = viewDir.xz * (0.26 * slabParallax);
-
-    float coverage = mix(0.56, 0.39, atmo.rainStrength);
-    vec3 litColor = atmo.directLightColor * 0.78 + atmo.ambientSkyColor * 2.45;
-    vec3 darkColor = mix(atmo.ambientSkyColor * 1.25, atmo.horizonColor * 0.32, 0.45);
-
-    // Silver-lining toward sun
-    float sa = max(dot(viewDir, atmo.sunDir), 0.0);
-    float sa2 = sa * sa;
-    float sa4 = sa2 * sa2;
-    float sunAlign = (sa4 * sa4) * smoothstep(-0.12, 0.15, atmo.sunDir.y);
-
-    vec3 accumColor = vec3(0.0);
+    // Keep sample positions anchored at the entry point when the exit plane
+    // moves a long way with a small change in viewing angle.
+    const int MAX_STEPS = 24;
+    float stride = 8.0;
+    float extinction = mix(0.060, 0.095, atmo.rainStrength);
+    float forwardScatter = sq(sq(clamp01(dot(viewDir, atmo.shadowLightDir))));
+    vec2 wind = cloudWind(timeSec);
+    vec3 sum = vec3(0.0);
     float transmittance = 1.0;
-    const int STEPS = 5;
-    for (int i = 0; i < STEPS; ++i) {
-        // Height fraction from bottom (0.10) to top (0.90) of the cloud slab
-        float h = (float(i) + 0.5) / float(STEPS);
-        vec2 samplePos = basePos + slabOffset * h;
-        // Flat base fading sharply above h=0.2, rounded cumulus dome narrowing toward h=1.0
-        float heightShape = smoothstep(0.0, 0.22, h) * smoothstep(1.0, 0.35, h);
-        float rawDensity = cloudShapeSlice(samplePos);
-        // Slightly tighten edge near top to sculpt puffy domes over wider bases
-        float localThreshold = coverage + (1.0 - heightShape) * 0.14;
-        float sliceAlpha = smoothstep(localThreshold, localThreshold + 0.09, rawDensity) * 0.58;
-        if (sliceAlpha > 0.002) {
-            float lightMix = clamp01(0.20 + 0.78 * h + (rawDensity - localThreshold) * 0.85);
-            vec3 sliceCol = mix(darkColor, litColor, lightMix);
-            sliceCol += atmo.mieColor * (sunAlign * (1.0 - sliceAlpha * 0.7) * 0.65);
+    float segmentStart = interval.x;
+    for (int i = 0; i < MAX_STEPS; ++i) {
+        float segmentEnd = min(interval.y, segmentStart + stride);
+        float segmentLength = segmentEnd - segmentStart;
+        if (segmentLength <= 0.0) {
+            break;
+        }
+        float detailWeight = 1.0 - smoothstep(14.0, 46.0, segmentLength);
+        float distanceAlongRay = segmentStart + 0.5 * segmentLength;
+        segmentStart = segmentEnd;
+        stride *= 1.17;
 
-            accumColor += transmittance * sliceCol * sliceAlpha;
-            transmittance *= (1.0 - sliceAlpha);
-            if (transmittance < 0.04) {
-                break;
-            }
+        // Also fade by sample distance when the camera is inside a cloud:
+        // the entry can be at zero while the visible cloud is far away.
+        float distanceFade = 1.0 - smoothstep(550.0, CLOUD_FAR, distanceAlongRay);
+        vec2 sampleData = sampleCloudVolume(
+            cameraPos + viewDir * distanceAlongRay, wind, atmo.rainStrength,
+            atmo.shadowLightDir, detailWeight
+        );
+        if (sampleData.x <= 0.002) {
+            continue;
+        }
+        float opacity = 1.0 - exp(-sampleData.x * distanceFade * extinction * segmentLength);
+        sum += transmittance * opacity * cloudRadiance(sampleData.y, forwardScatter, atmo);
+        transmittance *= 1.0 - opacity;
+        if (transmittance < 0.015) {
+            break;
         }
     }
 
-    float totalAlpha = 1.0 - transmittance;
-    if (totalAlpha <= 0.001) {
+    float opacity = 1.0 - transmittance;
+    if (opacity <= 0.001) {
         return vec4(0.0);
     }
-    vec3 cloudColor = accumColor / totalAlpha;
-
-    // Seamless blend into distant horizon haze
-    float horizonFade = smoothstep(0.015, 0.18, viewDir.y);
-    totalAlpha *= horizonFade * 0.94;
-    cloudColor = mix(atmo.horizonColor, cloudColor, horizonFade);
-
-    return vec4(cloudColor, totalAlpha);
+    float visibility = 1.0 - smoothstep(720.0, CLOUD_FAR, interval.x);
+    vec3 color = mix(atmo.horizonColor, sum / opacity, visibility);
+    return vec4(color, opacity * visibility * mix(0.93, 1.0, atmo.rainStrength));
 #endif
 }
 
@@ -290,7 +338,7 @@ vec3 evalOverworldSky(
     return sky;
 }
 
-// Lightweight sky/sun/moon/cloud evaluation for rippled water reflections (~70% fewer hashes)
+// Lightweight sky/sun/moon/cloud evaluation for rippled water reflections
 vec3 evalWaterReflectionSky(
     vec3 viewDir,
     vec3 cameraPos,
@@ -311,22 +359,18 @@ vec3 evalWaterReflectionSky(
     sky += vec3(0.75, 0.84, 1.0) * (1.4 * moonDisc * moonShow);
 
 #ifdef CLOUDS_ENABLED
-    if (viewDir.y > 0.015) {
-        float domeInvY = 1.0 / (viewDir.y + 0.09);
-        vec2 cloudPos = cameraPos.xz * 0.0022 + viewDir.xz * (1.28 * domeInvY) + vec2(timeSec * 0.0075, timeSec * 0.0024);
-        float density = cloudShapeShadow(cloudPos);
-        float coverage = mix(0.54, 0.37, atmo.rainStrength);
-        float alpha = smoothstep(coverage, coverage + 0.10, density);
-        if (alpha > 0.001) {
-            vec2 sunStep = normalize(atmo.shadowLightDir.xz + vec2(1e-4)) * 0.090;
-            float sFar = cloudShapeShadow(cloudPos + sunStep);
-            float selfLit = clamp01(0.74 - (sFar - density) * 3.8);
-            vec3 litColor = atmo.directLightColor * 0.78 + atmo.ambientSkyColor * 2.45;
-            vec3 darkColor = mix(atmo.ambientSkyColor * 1.25, atmo.horizonColor * 0.32, 0.45);
-            vec3 cloudColor = mix(darkColor, litColor, selfLit);
-            float horizonFade = smoothstep(0.015, 0.18, viewDir.y);
-            cloudColor = mix(atmo.horizonColor, cloudColor, horizonFade);
-            sky = mix(sky, cloudColor, alpha * horizonFade * 0.92);
+    vec2 interval;
+    if (intersectCloudLayer(viewDir, cameraPos.y, interval)) {
+        float distanceAlongRay = mix(interval.x, interval.y, 0.42);
+        vec2 sampleData = sampleCloudVolume(
+            cameraPos + viewDir * distanceAlongRay, cloudWind(timeSec), atmo.rainStrength, atmo.shadowLightDir, 1.0
+        );
+        if (sampleData.x > 0.002) {
+            float visibility = 1.0 - smoothstep(720.0, CLOUD_FAR, interval.x);
+            float opticalDepth = sampleData.x * min(interval.y - interval.x, 130.0) * 0.037;
+            float opacity = (1.0 - exp(-opticalDepth)) * visibility;
+            vec3 cloudColor = mix(atmo.horizonColor, cloudRadiance(sampleData.y, 0.0, atmo), visibility);
+            sky = mix(sky, cloudColor, opacity);
         }
     }
 #endif
@@ -402,6 +446,14 @@ vec3 applyOverworldMediumAndFog(
 
     float blind = clamp01(max(blindness, darknessFactor));
     return color * mix(1.0, exp(-viewDist * 0.18), blind);
+}
+
+float netherFogAmount(float viewDist) {
+    return clamp01(1.0 - exp(-max(viewDist - 64.0, 0.0) * 0.005 * FOG_DENSITY));
+}
+
+float endFogAmount(float viewDist) {
+    return clamp01(1.0 - exp(-viewDist * 0.008 * FOG_DENSITY));
 }
 
 // Deep violet/nebula sky for The End (0 texture reads)

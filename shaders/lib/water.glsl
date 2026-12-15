@@ -82,13 +82,13 @@ vec4 shadeOverworldWater(
     float fresnel = fresnelSchlick(NdotV, 0.02);
 
     // Turbidity strictly from distance inside water (air path excluded)
-    float absorptionRate = eyeInWater ? 0.14 : 0.28;
+    float absorptionRate = eyeInWater ? 0.11 : 0.17;
     float depthAlpha = 1.0 - exp(-max(waterPathDist, 0.0) * absorptionRate);
-    depthAlpha = clamp(depthAlpha, eyeInWater ? 0.02 : 0.08, 0.96);
+    depthAlpha = clamp(depthAlpha, eyeInWater ? 0.02 : 0.05, 0.94);
 
     // Physical water fill driven by active light intensity & tint (day/sunset/night/shadow/torch)
     float skyVis = skyLight * sqrt(max(skyLight, 0.0));
-    float skyLightMask = smoothstep(0.02, 0.28, skyLight);
+    float skyLightMask = smoothstep(SKYLIGHT_CUTOFF, 0.28, skyLight);
     float shadow = mix(1.0, shadowFactor, atmo.shadowFade) * skyLightMask;
     float NdotL = clamp01(dot(N, atmo.shadowLightDir));
 
@@ -101,15 +101,26 @@ vec4 shadeOverworldWater(
     }
     vec3 waterIrradiance = directWater + ambientWater + torchWater + caveFloor;
 
-    // Realistic muted natural water scattering (clear neutral shallows -> deep oceanic blue-slate)
-    vec3 biomeShallow = mix(baseWaterLinear, baseWaterLinear * vec3(0.65, 0.84, 0.90), 0.35);
-    vec3 biomeDeep    = baseWaterLinear * vec3(0.08, 0.22, 0.34);
+    // Keep the biome tint, with more neutral shallows and a light blue cast at depth.
+    vec3 waterTint = mix(baseWaterLinear, vec3(luminance(baseWaterLinear)), 0.32);
+    vec3 biomeShallow = waterTint * vec3(0.92, 0.97, 0.99);
+    vec3 biomeDeep = waterTint * vec3(0.16, 0.28, 0.37);
     vec3 waterAlbedo  = mix(biomeShallow, biomeDeep, depthAlpha);
     vec3 waterFill    = waterAlbedo * waterIrradiance;
 
+    // Match the underwater fog chromaticity while retaining local light intensity.
+    vec3 mediumTint = vec3(1.0);
+    if (!eyeInWater) {
+        vec3 mediumColor = evalUnderwaterFogColor(viewDir, atmo);
+        mediumTint = mediumColor / max(luminance(mediumColor), 1e-4);
+        waterFill = luminance(waterFill) * mediumTint;
+    }
+
     // Physical Fresnel sky/cloud/sun/moon reflection
     vec3 reflColor;
-    if (eyeInWater) {
+    if (skyVis == 0.0) {
+        reflColor = vec3(0.0);
+    } else if (eyeInWater) {
         reflColor = (atmo.ambientSkyColor * skyVis + atmo.directLightColor * (0.20 * shadow)) * vec3(0.16, 0.38, 0.52);
     } else {
         vec3 reflDir = reflect(viewDir, N);
@@ -117,10 +128,13 @@ vec4 shadeOverworldWater(
             reflDir.y = -reflDir.y * 0.35 + 0.01;
         }
         reflColor = evalWaterReflectionSky(reflDir, cameraPos, atmo, timeSec) * skyVis;
+        // Soften the blue sky cast while keeping cloud and sun highlights.
+        vec3 reflectionTint = mix(vec3(1.0), mediumTint, 0.40);
+        reflColor = mix(reflColor, luminance(reflColor) * reflectionTint, 0.72);
     }
 
     // 2-lobe analytical sun/moon specular highlight (squarings avoid pow())
-    vec3 H = normalize(atmo.shadowLightDir + V);
+    vec3 H = safeNormalize(atmo.shadowLightDir + V, vec3(0.0));
     float NdotH = clamp01(dot(N, H));
     float h2 = NdotH * NdotH;
     float h4 = h2 * h2;
@@ -136,7 +150,7 @@ vec4 shadeOverworldWater(
     vec3 sunSparkle = atmo.directLightColor * ((h64 * 0.12 + h512 * 3.0) * specStrength);
 
     // Energy-conserving OpenGL SRC_ALPHA / ONE_MINUS_SRC_ALPHA blend compensation
-    float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - fresnel), 0.08, 0.98);
+    float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - fresnel), 0.05, 0.98);
     vec3 outRgb = ((1.0 - fresnel) * depthAlpha * waterFill + fresnel * reflColor + sunSparkle) / effectiveAlpha;
     return vec4(max(outRgb, vec3(0.0)), effectiveAlpha);
 }

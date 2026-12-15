@@ -78,20 +78,19 @@ float cloudFbm(vec2 p) {
     return sum;
 }
 
-// Lightweight 2-octave cloud density used for cloud volume slices, self-shadowing & reflections
-float cloudShapeShadow(vec2 p) {
-    float macro = valueNoise2D(p * 0.42 + vec2(3.7, -5.2));
-    float n0 = valueNoise2D(p);
-    return clamp(n0 * 0.62 + macro * 0.38, 0.0, 1.0);
-}
-
-// Crisp 3-octave volumetric cloud slice density (smooth puff detail + macro banks)
-float cloudShapeSlice(vec2 p) {
-    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    float macro = valueNoise2D(p * 0.40 + vec2(3.7, -5.2));
-    float n0 = valueNoise2D(p);
-    float n1 = valueNoise2D(rot * p * 2.15 + vec2(17.3, 9.1));
-    return clamp(n0 * 0.48 + n1 * 0.20 + macro * 0.32, 0.0, 1.0);
+// Cubic value noise and its gradient from one set of four hashes.
+vec3 valueNoise2DWithGradient(vec2 p) {
+    ivec2 cell = ivec2(floor(p));
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = hash21(cell);
+    float b = hash21(cell + ivec2(1, 0));
+    float c = hash21(cell + ivec2(0, 1));
+    float d = hash21(cell + ivec2(1, 1));
+    float crossTerm = a - b - c + d;
+    vec2 gradient = du * (vec2(b - a, c - a) + crossTerm * u.yx);
+    return vec3(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), gradient);
 }
 
 #endif // LIB_NOISE_GLSL

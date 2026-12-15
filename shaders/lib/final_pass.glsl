@@ -183,18 +183,20 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
 
     if (underwater) {
         float opaqueDist = rayDistanceFromDepth(texelFetch(depthtex1, texel, 0).r, rayLenWorld);
-        float surfDist   = rayDistanceFromDepth(texelFetch(depthtex0, texel, 0).r, rayLenWorld);
         float distMask   = smoothstep(0.8, 10.0, opaqueDist);
         if (distMask <= 0.001) {
             return vec3(0.0);
         }
 
         // Clamping by surfDist keeps 3D wave shafts strictly underneath the water surface
+        float surfDist = rayDistanceFromDepth(texelFetch(depthtex0, texel, 0).r, rayLenWorld);
         float columns = evalUnderwaterColumns(viewDir, min(opaqueDist, surfDist), jitter);
         float shadowMask = 1.0;
         if (vSunScreenValid > 0.5 && sunDot > 0.18) {
             float shafts = evalScreenOcclusionShafts(true, 0.44, jitter);
-            shadowMask = mix(0.32, 1.0, shafts);
+            // Fade in occlusion to avoid a visible arc at the angular cutoff.
+            float occlusionWeight = smoothstep(0.18, 0.42, sunDot);
+            shadowMask = mix(1.0, mix(0.32, 1.0, shafts), occlusionWeight);
         }
 
         float halo = smoothstep(0.05, 0.90, sunDot);

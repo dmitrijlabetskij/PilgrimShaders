@@ -10,6 +10,9 @@
 // Zero extra texture reads: uses only unpacked G-buffer + AtmosphereState.
 // =============================================================================
 
+// Keep shadow early-outs in sync with the direct light mask.
+const float SKYLIGHT_CUTOFF = 0.02;
+
 struct LightingInputs {
     vec3 albedoLinear;
     vec3 worldNormal;
@@ -35,9 +38,9 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) 
     if (distSq > radius * radius) {
         return vec3(0.0);
     }
-    vec3 toEye = normalize(-feetPos + vec3(0.0, 1e-4, 0.0));
+    vec3 toEye = safeNormalize(-feetPos, vec3(0.0, 1.0, 0.0));
     float atten = 1.0 / (1.0 + 0.16 * distSq);
-    float falloff = smoothstep(radius, radius * 0.25, sqrt(distSq));
+    float falloff = 1.0 - smoothstep(radius * 0.25, radius, sqrt(distSq));
     float wrapNdotL = 0.35 + 0.65 * max(dot(worldNormal, toEye), 0.0);
     return vec3(1.02, 0.62, 0.16) * (handLightLevel * atten * falloff * wrapNdotL * 0.95);
 #endif
@@ -51,12 +54,16 @@ vec3 evalBlockLight(float blockLight) {
     return warmYellow * (curve * 0.95);
 }
 
+bool isFoliageMaterial(int matId) {
+    return matId == MAT_FOLIAGE || matId == MAT_GROUND_FOLIAGE;
+}
+
 vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
     vec3 N = inData.worldNormal;
     vec3 L = atmo.shadowLightDir;
     vec3 V = -inData.viewDir; // Toward camera
 
-    bool isFoliage  = (inData.matId == MAT_FOLIAGE);
+    bool isFoliage  = isFoliageMaterial(inData.matId);
     bool isEmissive = (inData.matId == MAT_EMISSIVE);
     bool isSpecular = (inData.matId == MAT_SPECULAR);
     bool isHand     = (inData.matId == MAT_HAND);
@@ -76,7 +83,7 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
     // Gate direct sun/moon irradiance by skyLight so sealed caves never leak sunlight
     // through back-face culled shadow chunks, block corners, or unshadowed forward passes.
     float skyVis = inData.skyLight * sqrt(max(inData.skyLight, 0.0));
-    float skyLightMask = smoothstep(0.02, 0.28, inData.skyLight);
+    float skyLightMask = smoothstep(SKYLIGHT_CUTOFF, 0.28, inData.skyLight);
     float shadow = isHand
         ? inData.shadowFactor
         : mix(1.0, inData.shadowFactor, atmo.shadowFade) * skyLightMask;
@@ -129,7 +136,7 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
     // Specular highlight for metallic/gem/ice surfaces or outdoor rain-wet tops
     float wetness = atmo.rainStrength * smoothstep(0.65, 0.98, inData.skyLight) * clamp01(N.y);
     if (isSpecular || wetness > 0.05) {
-        vec3 H = normalize(L + V);
+        vec3 H = safeNormalize(L + V, vec3(0.0));
         float specPow = isSpecular ? 48.0 : 28.0;
         float specStrength = isSpecular ? 0.55 : (0.35 * wetness);
         float NdotH = clamp01(dot(N, H));

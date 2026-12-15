@@ -73,11 +73,13 @@ void main() {
 
 #ifdef USE_MC_ENTITY
     blockId = int(mc_Entity.x + 0.5);
-    if (blockId == BLOCK_FOLIAGE_GROUND || blockId == BLOCK_FOLIAGE_CANOPY) {
+    if (blockId == BLOCK_FOLIAGE_GROUND) {
+        matId = MAT_GROUND_FOLIAGE;
+    } else if (blockId == BLOCK_FOLIAGE_CANOPY) {
         matId = MAT_FOLIAGE;
     } else if (blockId == BLOCK_EMISSIVE) {
         matId = MAT_EMISSIVE;
-    } else if (blockId == BLOCK_SPECULAR) {
+    } else if (blockId == BLOCK_SPECULAR || blockId == BLOCK_ICE) {
         matId = MAT_SPECULAR;
     }
 
@@ -94,7 +96,9 @@ void main() {
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
 
 #if defined(USE_MC_ENTITY) && defined(WAVE_ANIMATION) && !defined(NO_WAVING)
-    if (blockId == BLOCK_FOLIAGE_GROUND || blockId == BLOCK_FOLIAGE_CANOPY) {
+    if (blockId == BLOCK_FOLIAGE_GROUND) {
+        matId = MAT_GROUND_FOLIAGE;
+    } else if (blockId == BLOCK_FOLIAGE_CANOPY) {
         vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
         vec3 worldMod64 = getWorldPosMod64(feetPos, cameraPosition);
         // Minecraft atlas V runs top (0) -> bottom (1), so UV.y < midTexCoord.y is top half

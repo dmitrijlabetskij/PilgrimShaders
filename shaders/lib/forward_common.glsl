@@ -200,11 +200,9 @@ void main() {
         lit += albedoLinear * 1.1;
     }
   #if defined(DIMENSION_NETHER)
-    float netherFog = 1.0 - exp(-max(viewDist - 64.0, 0.0) * 0.005 * FOG_DENSITY);
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), clamp01(netherFog));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
   #elif defined(DIMENSION_END)
-    float endFog = 1.0 - exp(-viewDist * 0.008 * FOG_DENSITY);
-    lit = mix(lit, vec3(0.08, 0.04, 0.12), clamp01(endFog));
+    lit = mix(lit, vec3(0.08, 0.04, 0.12), endFogAmount(viewDist));
   #else
     AtmosphereState atmo = unpackAtmosphereVaryings(
         vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,
@@ -245,13 +243,11 @@ void main() {
 #if defined(DIMENSION_NETHER)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, false, fogColor);
-    float netherFog = 1.0 - exp(-max(viewDist - 64.0, 0.0) * 0.005 * FOG_DENSITY);
-    lit = mix(lit, getNetherFogAndSkyColor(fogColor), clamp01(netherFog));
+    lit = mix(lit, getNetherFogAndSkyColor(fogColor), netherFogAmount(viewDist));
 #elif defined(DIMENSION_END)
     lin.shadowFactor = 1.0;
     vec3 lit = shadeNetherOrEndSurface(lin, true, fogColor);
-    float endFog = 1.0 - exp(-viewDist * 0.008 * FOG_DENSITY);
-    lit = mix(lit, vec3(0.08, 0.04, 0.12), clamp01(endFog));
+    lit = mix(lit, vec3(0.08, 0.04, 0.12), endFogAmount(viewDist));
 #else
     AtmosphereState atmo = unpackAtmosphereVaryings(
         vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,
@@ -259,7 +255,7 @@ void main() {
     );
   #ifdef FORWARD_WEATHER
     float skyVis = vLm.y * sqrt(max(vLm.y, 0.0));
-    float skyLightMask = smoothstep(0.02, 0.28, vLm.y);
+    float skyLightMask = smoothstep(SKYLIGHT_CUTOFF, 0.28, vLm.y);
     vec3 weatherLight = atmo.ambientSkyColor * (skyVis * 1.35)
                       + atmo.directLightColor * (0.50 * skyLightMask)
                       + evalBlockLight(vLm.x)
@@ -275,7 +271,7 @@ void main() {
     lin.shadowFactor = sampleShadowMap(
         shadowtex0,
         shadowtex1,
-        vFeetPos,
+        shadowVP * vec4(vFeetPos, 1.0),
         lin.worldNormal,
         dot(lin.worldNormal, atmo.shadowLightDir),
         shadowVP,
@@ -283,6 +279,7 @@ void main() {
         float(shadowMapResolution),
         gl_FragCoord.xy,
         atmo.shadowFade,
+        vLm.y,
         false
     );
     #endif

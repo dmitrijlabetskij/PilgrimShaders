@@ -1,4 +1,12 @@
 # English localization for Iris Shader Options
+screen.SHADOWS=Shadows
+screen.EFFECTS=Effects
+screen.COLOR=Color and Fog
+option.SHADOW_PCSS=Shadow Filter
+option.SHADOW_PCSS.comment=PCF keeps edges crisp. PCSS widens the penumbra with caster distance but may add grain. One tap always uses PCF.
+value.SHADOW_PCSS.0=Crisp (PCF)
+value.SHADOW_PCSS.1=Soft (PCSS)
+
 option.SHADOW_SAMPLES=Shadow Quality (PCF Taps)
 option.SHADOW_SAMPLES.comment=Hardware 2x2 PCF taps per pixel. 1 = Max FPS, 2 = Fast, 3 = Smooth (Recommended), 4 = Soft.
 option.SHADOW_SAMPLES.1=1-Tap (Ultra FPS)

@@ -5,11 +5,11 @@
 #include "/lib/math.glsl"
 
 // =============================================================================
-// Ultra-Lightweight Distorted Shadow Mapping with Blocker-Aware PCSS
+// Distorted Shadow Mapping with stable PCF or optional soft PCSS
 // - Radial clip-space distortion concentrates ~70% texels near player
 // - shadowtex0 (HW 2x2 PCF) + shadowtex1 (blocker distance -> realistic soft penumbra)
 // - Adaptive normal-offset bias scaled by local distorted texel size
-// - Hardware 2x2 PCF via sampler2DShadow with IGN-rotated Vogel offsets (up to 8 taps for tall/high casters)
+// - Stable PCF uses only shadowtex0. Screen-space noise is confined to optional PCSS.
 // =============================================================================
 
 float getShadowDistortFactor(vec2 clipXY) {
@@ -23,62 +23,41 @@ vec4 distortShadowClip(vec4 clipPos) {
     return clipPos;
 }
 
-float sampleShadowMap(
+#if SHADOW_SAMPLES > 1
+float filterNearShadow(
     sampler2DShadow shadowTex,
     sampler2D shadowDepthTex,
-    vec3 feetPos,
-    vec3 worldNormal,
-    float NdotL,
+    vec3 shadowUV,
     mat4 shadowVP,
-    float shadowDist,
+    float radialDist,
+    float texelWorldSize,
     float shadowRes,
     vec2 fragCoord,
-    float shadowFade,
-    bool isFoliage
+    float filterWeight
 ) {
-    // Early-out on backfacing opaque surfaces and near horizon transitions (0 texture reads!)
-    if (shadowFade <= 0.001 || (!isFoliage && NdotL <= 0.0)) {
-        return 0.0;
+#if SHADOW_PCSS == 0
+  #if SHADOW_SAMPLES == 2
+    const vec2 taps[2] = vec2[2](vec2(-0.25), vec2(0.25));
+  #elif SHADOW_SAMPLES == 3
+    // Equilateral triangle with a circumradius of half a texel.
+    const vec2 taps[3] = vec2[3](
+        vec2(0.0, 0.5), vec2(-0.433013, -0.25), vec2(0.433013, -0.25)
+    );
+  #else
+    const vec2 taps[4] = vec2[4](
+        vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(-0.5, 0.5), vec2(0.5, 0.5)
+    );
+  #endif
+    float visibility = 0.0;
+    for (int i = 0; i < SHADOW_SAMPLES; ++i) {
+        visibility += texture(shadowTex, vec3(shadowUV.xy + taps[i] * (filterWeight / shadowRes), shadowUV.z));
     }
-
-    // Single mat4*vec4 + single mat3*vec3, avoiding redundant length()/sqrt() calls
-    vec4 unbiasedClip = shadowVP * vec4(feetPos, 1.0);
-    float radialDistSq = dot(unbiasedClip.xy, unbiasedClip.xy);
-    if (radialDistSq >= 0.990) {
-        return 1.0;
-    }
-
-    float radialDist = sqrt(radialDistSq);
-    float distortFactor = mix(1.0, radialDist, SHADOW_DISTORTION);
-    float texelWorldSize = (2.0 * shadowDist / shadowRes) * distortFactor;
-
-    // Normal-offset bias paired with PCF radius so slopes never self-shadow,
-    // without pushing past thin walls or indoor block corners.
-    float biasScale = isFoliage ? 1.55 : (1.35 + 1.25 * (1.0 - max(NdotL, 0.0)));
-    vec3 normalClipDelta = mat3(shadowVP) * (worldNormal * (texelWorldSize * biasScale));
-    vec4 shadowClip = vec4(unbiasedClip.xyz + normalClipDelta, unbiasedClip.w);
-    shadowClip.xy /= distortFactor;
-    shadowClip.z *= 0.5;
-
-    vec3 shadowUV = shadowClip.xyz * 0.5 + 0.5;
-    if (shadowUV.z <= 0.0 || shadowUV.z >= 1.0) {
-        return 1.0;
-    }
-
-    // Receiver Z bias scaled by distortion factor to eliminate grazing acne
-    shadowUV.z -= 0.00095 * distortFactor;
-
-    // Balanced contact penumbra: crisp near ground/feet (~5.5cm), gently widening with caster height (PCSS)
+    visibility *= 1.0 / float(SHADOW_SAMPLES);
+#else
     float worldPenumbra = mix(0.055, 0.12, smoothstep(0.05, 0.70, radialDist));
     float invRes = 1.0 / shadowRes;
     float visibility = 1.0;
     float noise = ign(fragCoord);
-
-#if SHADOW_SAMPLES == 1
-    float r1 = clamp(worldPenumbra / max(texelWorldSize, 1e-4) * 0.50, 0.55, 0.95) * invRes;
-    vec2 jitter = (vec2(noise, fract(noise * 17.0)) - 0.5) * (2.0 * r1);
-    visibility = texture(shadowTex, vec3(shadowUV.xy + jitter, shadowUV.z));
-#else
     float angle = noise * TAU;
     float s = sin(angle);
     float c = cos(angle);
@@ -151,14 +130,91 @@ float sampleShadowMap(
             visibility *= (1.0 / float(SHADOW_TAP_COUNT));
         }
     }
+
+    // Fade the soft penumbra into the centered PCF before dropping blocker reads.
+    if (filterWeight < 1.0) {
+        visibility = mix(texture(shadowTex, shadowUV), visibility, filterWeight);
+    }
+#endif
+    return visibility;
+}
 #endif
 
-    // Gentle terminator smoothing on grazing angles and wide fade out at shadowDistance border
+const float SHADOW_MAP_EDGE = 0.995;
+
+float shadowMapFade(float projectedRadius) {
+    return smoothstep(0.78, SHADOW_MAP_EDGE, projectedRadius);
+}
+
+float sampleShadowMap(
+    sampler2DShadow shadowTex,
+    sampler2D shadowDepthTex,
+    vec4 unbiasedClip,
+    vec3 worldNormal,
+    float NdotL,
+    mat4 shadowVP,
+    float shadowDist,
+    float shadowRes,
+    vec2 fragCoord,
+    float shadowFade,
+    float skyLight,
+    bool isFoliage
+) {
+    // Early-out on backfacing opaque surfaces and near horizon transitions (0 texture reads!)
+    if (shadowFade <= 0.001 || (!isFoliage && NdotL <= 0.0)) {
+        return 0.0;
+    }
+
+    // Single mat4*vec4 + single mat3*vec3, avoiding redundant length()/sqrt() calls
+    float radialDistSq = dot(unbiasedClip.xy, unbiasedClip.xy);
+    // Keep open terrain fully lit. Reduced skylight suggests overhead cover.
+    float distantVisibility = mix(0.65, 1.0, clamp01(skyLight));
+    if (radialDistSq >= SHADOW_MAP_EDGE * SHADOW_MAP_EDGE) {
+        return distantVisibility;
+    }
+
+    float radialDist = sqrt(radialDistSq);
+    float distortFactor = mix(1.0, radialDist, SHADOW_DISTORTION);
+    float texelWorldSize = (2.0 * shadowDist / shadowRes) * distortFactor;
+
+    // Normal-offset bias paired with PCF radius so slopes never self-shadow,
+    // without pushing past thin walls or indoor block corners.
+    float biasScale = isFoliage ? 1.55 : (1.35 + 1.25 * (1.0 - max(NdotL, 0.0)));
+    vec3 normalClipDelta = mat3(shadowVP) * (worldNormal * (texelWorldSize * biasScale));
+    vec4 shadowClip = vec4(unbiasedClip.xyz + normalClipDelta, unbiasedClip.w);
+    shadowClip.xy /= distortFactor;
+    shadowClip.z *= 0.5;
+
+    vec3 shadowUV = shadowClip.xyz * 0.5 + 0.5;
+    if (shadowUV.z <= 0.0 || shadowUV.z >= 1.0) {
+        return distantVisibility;
+    }
+
+    // Receiver Z bias scaled by distortion factor to eliminate grazing acne
+    shadowUV.z -= 0.00095 * distortFactor;
+
+    float visibility;
+#if SHADOW_SAMPLES > 1
+    const float singleTapStart = 0.70;
+    if (radialDist < singleTapStart) {
+        // Measure the transition in the same coordinates as the map edge.
+        float filterWeight = 1.0 - smoothstep(0.55, singleTapStart, radialDist);
+        visibility = filterNearShadow(
+            shadowTex, shadowDepthTex, shadowUV, shadowVP, radialDist,
+            texelWorldSize, shadowRes, fragCoord, filterWeight
+        );
+    } else
+#endif
+    {
+        visibility = texture(shadowTex, shadowUV);
+    }
+
+    // Gentle terminator smoothing on grazing angles and blend to skylight near the map edge
     if (!isFoliage) {
         visibility *= smoothstep(0.0, 0.08, NdotL);
     }
-    float edgeFade = smoothstep(0.78, 0.995, radialDist);
-    return mix(visibility, 1.0, edgeFade);
+    float edgeFade = shadowMapFade(radialDist);
+    return mix(visibility, distantVisibility, edgeFade);
 }
 
 #endif // LIB_SHADOWS_GLSL

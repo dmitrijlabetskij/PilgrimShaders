@@ -14,6 +14,7 @@ const bool shadowHardwareFiltering = true;
 const bool shadowtex0HardwareFiltering = true;
 
 #define SHADOW_SAMPLES 3          // [1 2 3 4]
+#define SHADOW_PCSS 0             // [0 1]
 #define SHADOW_DISTORTION 0.78    // [0.50 0.65 0.75 0.78 0.85 0.90]
 
 // --- Visual Features (Pure ALU / Zero-Extra-Pass) ---
@@ -36,6 +37,7 @@ const int MAT_EMISSIVE    = 2;
 const int MAT_SPECULAR    = 3;
 const int MAT_SKIN_ENTITY = 4;
 const int MAT_HAND        = 5;
+const int MAT_GROUND_FOLIAGE = 6;
 
 // --- Block Properties IDs (Matching block.properties) ---
 const int BLOCK_WATER           = 10001;
@@ -45,5 +47,6 @@ const int BLOCK_EMISSIVE        = 10004;
 const int BLOCK_SPECULAR        = 10005;
 const int BLOCK_GLASS           = 10006;
 const int BLOCK_PORTAL          = 10007;
+const int BLOCK_ICE             = 10008;
 
 #endif // LIB_SETTINGS_GLSL
