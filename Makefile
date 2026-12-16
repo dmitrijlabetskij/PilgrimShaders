@@ -18,7 +18,7 @@ all: validate spirv
 
 # Проверка всех Iris GLSL-шейдеров и компиляция ядра /lib/*.glsl в Vulkan SPIR-V
 validate:
-	$(PYTHON) scripts/validate_shaders.py
+	$(PYTHON) -B scripts/validate_shaders.py
 
 # Опциональная компиляция будущих Vulkan/Aperture шейдеров из shaders/src -> .spv
 spirv: $(OUT_DIR) $(OBJECTS)

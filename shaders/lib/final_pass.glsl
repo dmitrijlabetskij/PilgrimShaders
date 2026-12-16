@@ -8,24 +8,43 @@
 #include "/lib/tonemap.glsl"
 #include "/lib/iris_compat.glsl"
 
+#ifdef GOD_RAYS
+#if !defined(RAY_PASS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#define RESOLVE_RAYS
+#endif
+#endif
+
 #if defined(VERTEX_SHADER)
+#ifdef RESOLVE_RAYS
+flat out int vAirRaysActive;
+#endif
 
 in vec3 vaPosition;
 
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 
-#if defined(GOD_RAYS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
 uniform mat4 gbufferModelViewInverse;
-uniform mat4 gbufferProjection;
 uniform mat4 gbufferProjectionInverse;
 uniform vec3 sunPosition;
 uniform vec3 shadowLightPosition;
 uniform float rainStrength;
 
-out vec2 vScreenUV;
 out vec3 vWorldRay;
 flat out vec2 vDepthCoeff;
+#ifdef RAY_PASS
+uniform vec3 cameraPosition;
+uniform float frameTimeCounter;
+uniform int isEyeInWater;
+#include "/lib/cloud_resolve.glsl"
+#endif
+#endif
+
+#if defined(RAY_PASS)
+uniform mat4 gbufferProjection;
+
+out vec2 vScreenUV;
 flat out vec2 vSunScreenUV;
 flat out float vSunScreenValid;
 flat out vec3 vSunDir;
@@ -36,9 +55,14 @@ flat out float vRainStrength;
 
 void main() {
     vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
-#if defined(GOD_RAYS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
+#if defined(RAY_PASS)
+    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
+    AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
+
+#endif
     vec2 ndcXY = clipPos.xy / clipPos.w;
-    vScreenUV = ndcXY * 0.5 + 0.5;
     vec3 viewRay = vec3(
         ndcXY.x * gbufferProjectionInverse[0][0],
         ndcXY.y * gbufferProjectionInverse[1][1],
@@ -50,9 +74,13 @@ void main() {
         gbufferProjectionInverse[3][3] - gbufferProjectionInverse[2][3]
     );
 
-    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
-    vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
-    AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
+#ifdef CLOUD_IMMERSION
+    vCloudFog = cameraCloudFog(atmo);
+#endif
+#endif
+
+#if defined(RAY_PASS)
+    vScreenUV = ndcXY * 0.5 + 0.5;
     vSunDir       = atmo.sunDir;
     vDirectColor  = atmo.directLightColor;
     vMieColor     = atmo.mieColor;
@@ -64,6 +92,11 @@ void main() {
     vSunScreenValid = (sunClip.w > 0.08) ? 1.0 : 0.0;
     vSunScreenUV = (sunClip.xy / max(sunClip.w, 0.08)) * 0.5 + 0.5;
 #endif
+#ifdef RESOLVE_RAYS
+    vec3 sunWorld = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    vAirRaysActive = int(sunPosition.z < 0.0 && sunWorld.y > -0.04
+                         && weatherSunDetail(rainStrength) > 0.0);
+#endif
     gl_Position = clipPos;
 }
 
@@ -71,24 +104,15 @@ void main() {
 
 uniform sampler2D colortex0;
 uniform int isEyeInWater;
-#if defined(GOD_RAYS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
 uniform sampler2D depthtex0;
-uniform sampler2D depthtex1;
-
 uniform vec3 cameraPosition;
-uniform float frameTimeCounter;
 uniform float blindness;
 uniform float darknessFactor;
 
-in vec2 vScreenUV;
 in vec3 vWorldRay;
 flat in vec2 vDepthCoeff;
-flat in vec2 vSunScreenUV;
-flat in float vSunScreenValid;
-flat in vec3 vSunDir;
-flat in vec3 vDirectColor;
-flat in vec3 vMieColor;
-flat in float vRainStrength;
+
 
 float rayDistanceFromDepth(float depth, float rayLenWorld) {
     if (depth >= 0.999999) {
@@ -96,6 +120,22 @@ float rayDistanceFromDepth(float depth, float rayLenWorld) {
     }
     return rayLenWorld / (vDepthCoeff.x * depth + vDepthCoeff.y);
 }
+#endif
+
+#if defined(RAY_PASS)
+uniform float frameTimeCounter;
+#include "/lib/cloud_resolve.glsl"
+uniform sampler2D depthtex1;
+uniform ivec2 eyeBrightness;
+uniform ivec2 eyeBrightnessSmooth;
+
+in vec2 vScreenUV;
+flat in vec2 vSunScreenUV;
+flat in float vSunScreenValid;
+flat in vec3 vSunDir;
+flat in vec3 vDirectColor;
+flat in vec3 vMieColor;
+flat in float vRainStrength;
 
 // 3D volumetric underwater shafts: projects points along viewDir up through
 // Snell-refracted water waves (avoids polar radial wheel stripes).
@@ -167,12 +207,18 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
     float sunVis = smoothstep(-0.04, 0.14, vSunDir.y)
                  * (1.0 - 0.85 * vRainStrength)
                  * (1.0 - clamp01(max(blindness, darknessFactor)));
+    bool underwater = (isEyeInWater == 1);
+    if (underwater) {
+        sunVis *= underwaterSkyVisibility(eyeBrightness.y);
+    } else {
+        sunVis *= directSkylightVisibility(float(eyeBrightnessSmooth.y) / 240.0)
+                * weatherSunDetail(vRainStrength);
+    }
     if (sunVis <= 0.001) {
         return vec3(0.0);
     }
 
     float sunDot = dot(viewDir, vSunDir);
-    bool underwater = (isEyeInWater == 1);
     float minDot = underwater ? -0.15 : 0.18;
     if (sunDot <= minDot) {
         return vec3(0.0);
@@ -204,7 +250,7 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
         float shaftWeight = columns * smoothstep(-0.15, 0.55, sunDot);
 
         vec3 uwTint = vDirectColor * vec3(0.085, 0.34, 0.48);
-        return uwTint * ((halo * 0.42 + shaftWeight * 0.68) * 0.24 * shadowMask * sunVis * distMask);
+        return uwTint * ((halo * 0.42 + shaftWeight * 0.68) * 0.24 * shadowMask * sunVis);
     }
 
     if (vSunScreenValid <= 0.5) {
@@ -227,10 +273,44 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
         vMieColor * 1.15 + vDirectColor * 0.35,
         0.45 + 0.35 * golden
     );
-    return airTint * (0.068 * cone * shafts * sunVis * distMask);
+#ifdef CLOUD_IMMERSION
+    airTint *= 1.0 - cloudOpacity(viewDir, viewDist);
+#endif
+    return airTint * (0.050 * cone * shafts * sunVis);
 }
 #endif
 
+
+#ifdef RAY_PASS
+/* RENDERTARGETS: 6 */
+/* const int colortex6Format = R11F_G11F_B10F; */
+const bool colortex6Clear = false;
+layout(location = 0) out vec4 outRays;
+void main() {
+    ivec2 texel = ivec2(vScreenUV * vec2(textureSize(depthtex0, 0)));
+    outRays = vec4(evalScreenSpaceGodRays(normalize(vWorldRay), texel), 1.0);
+}
+#else
+#ifdef RESOLVE_RAYS
+flat in int vAirRaysActive;
+uniform sampler2D colortex6;
+uniform sampler2D depthtex1;
+
+vec3 resolveSunRays(vec2 uv) {
+    if (isEyeInWater == 0 && vAirRaysActive == 0) return vec3(0.0);
+    if (isEyeInWater != 0)
+        return textureLod(colortex6, uv, 0.0).rgb;
+
+    // Four bilinear taps smooth the jittered shaft mask before the full-res
+    // distance test. Scene colour, sun disc and underwater caustics stay sharp.
+    vec2 d = vec2(0.75) / vec2(textureSize(colortex6, 0));
+    vec2 e = vec2(d.x, -d.y);
+    return 0.25 * (textureLod(colortex6, uv + d, 0.0).rgb
+                 + textureLod(colortex6, uv - d, 0.0).rgb
+                 + textureLod(colortex6, uv + e, 0.0).rgb
+                 + textureLod(colortex6, uv - e, 0.0).rgb);
+}
+#endif
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -239,15 +319,24 @@ void main() {
         outColor = vec4(vec3(153.0, 25.0, 0.0) / 255.0, 1.0);
         return;
     }
-    // Pure single-fetch tonemapper when outside the sun cone, or at night / Nether / End
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
-#if defined(GOD_RAYS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
-    hdrColor += evalScreenSpaceGodRays(normalize(vWorldRay), texel);
+#ifdef RESOLVE_RAYS
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(colortex0, 0));
+    vec3 rays = resolveSunRays(uv);
+    // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
+    if (any(greaterThan(rays, vec3(0.0)))) {
+        bool underwater = isEyeInWater == 1;
+        float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
+        float distanceToScene = rayDistanceFromDepth(depth, length(vWorldRay));
+        hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
+                                       : smoothstep(1.5, 20.0, distanceToScene));
+    }
 #endif
     vec3 finalSrgb = applyGradingAndTonemap(hdrColor, gl_FragCoord.xy);
     outColor = vec4(finalSrgb, 1.0);
 }
 
+#endif // RAY_PASS
 #endif // VERTEX_SHADER / FRAGMENT_SHADER
 #endif // LIB_FINAL_PASS_GLSL

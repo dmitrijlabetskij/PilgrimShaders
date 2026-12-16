@@ -1,9 +1,14 @@
 #ifndef LIB_SHADOW_PASS_GLSL
 #define LIB_SHADOW_PASS_GLSL
 
-#if defined(VERTEX_SHADER) && defined(IRIS_FEATURE_CUSTOM_IMAGES) && !defined(SHADOW_SOLID) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#include "/lib/thickness_options.glsl"
+#include "/lib/light_options.glsl"
+#if defined(VERTEX_SHADER) && defined(USE_LIGHT_GRID)
 #extension GL_ARB_shader_image_load_store : require
-#define WRITE_ICE_BOUNDARIES
+#endif
+#if defined(VERTEX_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS)) && !defined(SHADOW_SOLID)
+#extension GL_ARB_shader_image_load_store : require
+#define WRITE_BOUNDARIES
 #endif
 
 #include "/lib/settings.glsl"
@@ -13,6 +18,30 @@
 #if defined(VERTEX_SHADER)
 
 #include "/lib/shadows.glsl"
+
+#if !defined(SHADOW_SOLID) || defined(USE_LIGHT_GRID)
+in vec4 mc_Entity;
+in vec4 at_midBlock;
+uniform vec3 cameraPosition;
+#endif
+#ifdef USE_LIGHT_GRID
+#include "/lib/light_grid.glsl"
+layout(r32ui) uniform coherent uimage3D pilgrimSources;
+
+void recordLight(vec3 pos, int id) {
+    if ((gl_VertexID & 3) != 0) return;
+    if (id >= 11000) id -= 1000;
+    int slot = id == BLOCK_LAVA ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
+    if (slot < 0 || slot >= 12) return;
+    vec3 center = lightGridPosition(pos + at_midBlock.xyz / 64.0, cameraPosition);
+    ivec3 cell = ivec3(floor(center));
+    if (!lightCellInBounds(cell)) return;
+    // Duplicate faces are idempotent. Store occupied thirds along each axis.
+    uvec3 sub = uvec3(fract(center) * 3.0);
+    uint bits = (1u << uint(slot)) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
+    imageAtomicOr(pilgrimSources, cell, bits);
+}
+#endif
 
 #ifdef SHADOW_SOLID
 
@@ -27,6 +56,9 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #else
     vec3 modelPos = vaPosition + chunkOffset;
+#ifdef USE_LIGHT_GRID
+    recordLight(modelPos, int(mc_Entity.x + 0.5));
+#endif
     gl_Position = distortShadowClip(projectionMatrix * modelViewMatrix * vec4(modelPos, 1.0));
 #endif
 }
@@ -35,7 +67,10 @@ void main() {
 
 in vec3 vaPosition;
 in vec2 vaUV0;
-in vec4 mc_Entity;
+#ifdef WEATHER_SHADOWS
+uniform float rainStrength;
+#endif
+
 
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
@@ -49,14 +84,33 @@ uniform int renderStage;
 flat out int vIsEntity;
 out vec3 vEntityFeetPos;
 #endif
-#ifdef WRITE_ICE_BOUNDARIES
-#include "/lib/ice_thickness.glsl"
-in vec4 at_midBlock;
+#ifdef WRITE_BOUNDARIES
+#include "/lib/volume_grid.glsl"
 in vec3 vaNormal;
-uniform vec3 cameraPosition;
-layout(r32ui) uniform coherent uimage3D iceBoundaryImage;
+layout(r32ui) uniform coherent uimage3D boundaryImage;
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferProjection;
+
+// Project a bounding sphere enclosing the whole block, including clipped faces.
+uint projectedVolumeTiles(vec3 center) {
+    vec3 v = (gbufferModelView * vec4(center, 1.0)).xyz;
+    if (v.z >= 0.9) return 0u;
+    vec2 scale = vec2(gbufferProjection[0][0], gbufferProjection[1][1]);
+    vec2 lo = v.xy - 0.9;
+    vec2 hi = v.xy + 0.9;
+    lo = lo * scale / max(vec2(-v.z) + sign(lo) * 0.9, vec2(0.001));
+    hi = hi * scale / max(vec2(-v.z) - sign(hi) * 0.9, vec2(0.001));
+    if (any(greaterThan(lo, vec2(1))) || any(lessThan(hi, vec2(-1)))) return 0u;
+    ivec2 a = ivec2(clamp((lo + 1.0) * vec2(4,2), vec2(0), vec2(7,3)));
+    ivec2 b = ivec2(clamp((hi + 1.0) * vec2(4,2), vec2(0), vec2(7,3)));
+    uint row = ((2u << uint(b.x)) - (1u << uint(a.x)));
+    uint mask = 0u;
+    for (int y = a.y; y <= b.y; ++y) mask |= row << uint(8 * y);
+    return mask;
+}
 #endif
 out vec2 vUv;
+flat out int vNoMipmaps;
 
 void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
@@ -65,14 +119,32 @@ void main() {
     vEntityFeetPos = vec3(0.0);
   #endif
     vUv = vec2(0.0);
+    vNoMipmaps = 0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
 #else
-    int blockId = int(mc_Entity.x + 0.5);
+    int mappedBlockId = int(mc_Entity.x + 0.5);
+    int blockId = blockMaterialId(mappedBlockId);
+    vNoMipmaps = int(blockUsesBaseMip(mappedBlockId));
 
-    // Cull water from shadow pass so sunlight reaches seafloor & no shadowtex1 copy is needed.
-    // Foliage stays steady in shadow pass so thin cutouts don't crawl across shadow texels.
-    if (blockId == BLOCK_WATER) {
+    vec3 modelPos = vaPosition + chunkOffset;
+#ifdef USE_LIGHT_GRID
+    recordLight(modelPos, int(mc_Entity.x + 0.5));
+#endif
+    // Cull whole plants by block center so no triangle straddles the cutoff.
+    // Keep tree canopies, buildings and solid terrain in the outer band.
+    bool skipCaster = blockId == BLOCK_WATER;
+    if (blockId == BLOCK_FOLIAGE_GROUND) {
+        vec3 offset = fract(cameraPosition);
+        vec3 center = floor(modelPos + at_midBlock.xyz * (1.0 / 64.0) + offset) + 0.5 - offset;
+        float plantRange = shadowDistance;
+#ifdef WEATHER_SHADOWS
+        // Keep a guard band for short shadows cast into the visible area.
+        plantRange *= mix(1.0, 0.60, smoothstep(0.75, 1.0, rainStrength));
+#endif
+        skipCaster = dot(center, center) >= sq(plantRange);
+    }
+    if (skipCaster) {
   #ifdef MC_RENDER_STAGE_ENTITIES
         vIsEntity = 0;
         vEntityFeetPos = vec3(0.0);
@@ -82,16 +154,25 @@ void main() {
         return;
     }
 
-    vec3 modelPos = vaPosition + chunkOffset;
-#ifdef WRITE_ICE_BOUNDARIES
-    if (blockId == BLOCK_ICE && (gl_VertexID & 3) == 0) {
+#ifdef WRITE_BOUNDARIES
+    uint material = volumeType(blockId);
+    if (material != 0u && (gl_VertexID & 3) == 0) {
         vec3 center = modelPos + at_midBlock.xyz * (1.0 / 64.0) + fract(cameraPosition);
-        ivec3 cell = ivec3(floor(center)) + ICE_GRID_ORIGIN;
-        if (iceGridContains(cell)) {
-            int axis = iceMajorAxis(vaNormal);
-            uint face = iceFaceBit(axis, vaNormal[axis] > 0.0);
-            imageAtomicOr(iceBoundaryImage, iceFaceTexel(cell), face << iceFaceShift(cell));
-            memoryBarrier();
+        ivec3 cell = ivec3(floor(center)) + VOLUME_GRID_ORIGIN;
+        vec3 rel = vec3(cell - VOLUME_GRID_ORIGIN) + 0.5 - fract(cameraPosition);
+        // A block straddling the cutoff may still have a visible near face.
+        vec3 nearest = max(abs(rel) - 0.5, vec3(0.0));
+        if (volumeGridContains(cell) && dot(nearest, nearest) < sq(VOLUME_FAR)) {
+            uint tiles = projectedVolumeTiles(rel);
+            if (tiles != 0u) {
+#ifdef TRACE_ICE
+                if (material == VOLUME_ICE) imageAtomicOr(boundaryImage, ICE_MASK, tiles);
+#endif
+                int axis = volumeMajorAxis(vaNormal);
+                uint face = volumeFaceBit(axis, vaNormal[axis] > 0.0);
+                imageAtomicOr(boundaryImage, volumeFaceTexel(cell), (face | (material << 6u)) << volumeFaceShift(cell));
+                memoryBarrier();
+            }
         }
     }
 #endif
@@ -127,6 +208,7 @@ flat in int vIsEntity;
 in vec3 vEntityFeetPos;
 #endif
 in vec2 vUv;
+flat in int vNoMipmaps;
 
 // Depth-only pass: no color outputs -> zero shadowcolor VRAM allocation or ROP traffic
 void main() {
@@ -139,8 +221,11 @@ void main() {
         discard;
     }
   #endif
-    if (alphaTestRef > 0.0 && texture(gtexture, vUv).a < alphaTestRef) {
-        discard;
+    if (alphaTestRef > 0.0) {
+        float alpha = vNoMipmaps != 0 ? textureLod(gtexture, vUv, 0.0).a : texture(gtexture, vUv).a;
+        if (alpha < alphaTestRef) {
+            discard;
+        }
     }
 #endif
 }

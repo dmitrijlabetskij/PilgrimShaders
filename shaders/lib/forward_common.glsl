@@ -10,8 +10,13 @@
 #include "/lib/math.glsl"
 #include "/lib/atmosphere.glsl"
 #include "/lib/shadows.glsl"
+#include "/lib/light_inputs.glsl"
 #include "/lib/lighting.glsl"
 #include "/lib/iris_compat.glsl"
+
+#if defined(FORWARD_WEATHER) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#include "/lib/precipitation.glsl"
+#endif
 
 #if defined(VERTEX_SHADER)
 
@@ -38,8 +43,6 @@ uniform float rainStrength;
 #ifdef FORWARD_VERTEX_LIT
 uniform vec3 fogColor;
 uniform float nightVision;
-uniform int heldBlockLightValue;
-uniform int heldBlockLightValue2;
 #endif
 
 out vec2 vUv;
@@ -67,7 +70,15 @@ flat out vec4 vShadowC3;
 #endif
 #endif
 
+uniform float frameTimeCounter;
+uniform int isEyeInWater;
+#include "/lib/cloud_resolve.glsl"
+
 void main() {
+#ifdef CUSTOM_PRECIPITATION
+    // Java 1.21.1 rain vertices use U=0/1. Snow adds a drifting U offset.
+    vSnow = int(vaUV0.x != 0.0 && vaUV0.x != 1.0);
+#endif
     vUv = (textureMatrix * vec4(vaUV0, 0.0, 1.0)).xy;
     vLm = remapLightmap((TEXTURE_MATRIX_2 * vec4(vaUV2, 0.0, 1.0)).xy);
     vColor = vaColor;
@@ -83,6 +94,9 @@ void main() {
     vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
     vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
     AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
+#ifdef CLOUD_IMMERSION
+    vCloudFog = cameraCloudFog(atmo);
+#endif
     packAtmosphereVaryings(atmo, vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect, vAtmoAmbSky);
     vAtmoAmbGround = atmo.ambientGroundColor;
     vAtmoSunDir    = atmo.sunDir;
@@ -123,6 +137,9 @@ void main() {
 #elif defined(FRAGMENT_SHADER)
 
 uniform sampler2D gtexture;
+#ifdef RAIN_SPLASHES
+#include "/lib/rain_splashes.glsl"
+#endif
 #if defined(FORWARD_SHADOWS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2DShadow shadowtex0;
 uniform sampler2D shadowtex1;
@@ -130,7 +147,6 @@ uniform sampler2D shadowtex1;
 #ifdef GBUFFER_ENTITY
 uniform vec4 entityColor;
 #endif
-uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform float frameTimeCounter;
 uniform float far;
@@ -139,8 +155,9 @@ uniform float nightVision;
 uniform float blindness;
 uniform float darknessFactor;
 uniform int isEyeInWater;
-uniform int heldBlockLightValue;
-uniform int heldBlockLightValue2;
+#include "/lib/cloud_resolve.glsl"
+uniform ivec2 eyeBrightness;
+uniform ivec2 eyeBrightnessSmooth;
 
 in vec2 vUv;
 in vec2 vLm;
@@ -171,18 +188,40 @@ flat in vec4 vShadowC3;
 layout(location = 0) out vec4 outColor0;
 
 void main() {
-    vec4 tex = texture(gtexture, vUv);
+#ifdef CUSTOM_PRECIPITATION
+    bool snow = vSnow != 0;
+#if defined(ROUNDED_RAIN) && defined(FINE_SNOW)
+    bool customWeather = true;
+#elif defined(ROUNDED_RAIN)
+    bool customWeather = !snow;
+#else
+    bool customWeather = snow;
+#endif
+    vec4 tex = customWeather ? weatherParticle(vUv, snow) : texture(gtexture, vUv);
     float alpha = tex.a * vColor.a;
-
-#ifdef FORWARD_WEATHER
-    if (alpha < 0.05) {
-        discard;
+    if (alpha < (customWeather ? 0.008 : 0.05)) discard;
+    if (!customWeather) alpha *= 0.55;
+#else
+    vec4 tex = texture(gtexture, vUv);
+#ifdef RAIN_SPLASHES
+    bool splash = false;
+    if (vAtmoAmbSky.a > 0.001) {
+        // Evaluate derivatives before the per-texel branch and alpha test.
+        vec2 atlasPos = vUv * vec2(textureSize(gtexture, 0));
+        vec2 pixel = fwidth(atlasPos);
+        splash = isSplashTexel(tex);
+        if (splash) tex = splashBead(atlasPos, max(pixel.x, pixel.y), tex.r);
     }
+#else
+    const bool splash = false;
+#endif
+    float alpha = tex.a * vColor.a;
+#ifdef FORWARD_WEATHER
+    if (alpha < 0.05) discard;
     alpha *= 0.55;
 #else
-    if (tex.a < alphaTestRef || alpha < 0.004) {
-        discard;
-    }
+    if (splash ? alpha < 0.025 : (tex.a < alphaTestRef || alpha < 0.004)) discard;
+#endif
 #endif
 
     vec3 albedoSrgb = tex.rgb * vColor.rgb;
@@ -196,7 +235,7 @@ void main() {
 #ifdef FORWARD_VERTEX_LIT
     vec3 lit = albedoLinear * vVertexLight;
     // Subtle self-glow for bright particles (flames/sparks/enchant)
-    if (vLm.x > 0.85 && luminance(albedoLinear) > 0.35) {
+    if (!splash && vLm.x > 0.85 && luminance(albedoLinear) > 0.35) {
         lit += albedoLinear * 1.1;
     }
   #if defined(DIMENSION_NETHER)
@@ -208,9 +247,13 @@ void main() {
         vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect,
         vAtmoAmbSky, vAtmoAmbGround, vAtmoSunDir, vAtmoShadowDir
     );
+#ifdef RAIN_SPLASHES
+    if (splash) lit *= rainWaterTint(atmo);
+#endif
     lit = applyOverworldMediumAndFog(
         lit, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y,
-        isEyeInWater, blindness, darknessFactor
+        overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y),
+        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
     );
   #endif
 #else
@@ -231,7 +274,7 @@ void main() {
     lin.skyLight = vLm.y;
     lin.blockLight = vLm.x;
 #ifdef GBUFFER_ENTITY
-    lin.matId = MAT_SKIN_ENTITY;
+    lin.matId = MAT_DEFAULT;
 #elif defined(FORWARD_HAND)
     lin.matId = MAT_HAND;
 #else
@@ -254,13 +297,16 @@ void main() {
         vAtmoAmbSky, vAtmoAmbGround, vAtmoSunDir, vAtmoShadowDir
     );
   #ifdef FORWARD_WEATHER
-    float skyVis = vLm.y * sqrt(max(vLm.y, 0.0));
-    float skyLightMask = smoothstep(SKYLIGHT_CUTOFF, 0.28, vLm.y);
+    float skyVis = diffuseSkylightVisibility(vLm.y);
+    float skyLightMask = directSkylightVisibility(vLm.y);
     vec3 weatherLight = atmo.ambientSkyColor * (skyVis * 1.35)
                       + atmo.directLightColor * (0.50 * skyLightMask)
-                      + evalBlockLight(vLm.x)
+                      + evalBlockLight(vLm.x, vFeetPos)
                       + evalDynamicHandlight(vFeetPos, vec3(0.0, 1.0, 0.0), lin.handLightLevel)
-                      + vec3(0.018, 0.022, 0.028) * (1.0 + nightVision * 10.0);
+                      + vec3(0.198, 0.242, 0.308) * nightVision;
+#ifdef ROUNDED_RAIN
+    if (!snow) albedoLinear *= rainWaterTint(atmo);
+#endif
     vec3 lit = albedoLinear * weatherLight;
   #else
     #ifdef FORWARD_SHADOWS
@@ -275,10 +321,11 @@ void main() {
         lin.worldNormal,
         dot(lin.worldNormal, atmo.shadowLightDir),
         shadowVP,
-        shadowDistance,
+        shadowDistance, viewDist,
         float(shadowMapResolution),
         gl_FragCoord.xy,
         atmo.shadowFade,
+        atmo.rainStrength,
         vLm.y,
         false
     );
@@ -296,7 +343,8 @@ void main() {
 
     lit = applyOverworldMediumAndFog(
         lit, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y,
-        isEyeInWater, blindness, darknessFactor
+        overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y),
+        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
     );
 #endif
 #endif // !FORWARD_VERTEX_LIT
@@ -306,6 +354,9 @@ void main() {
     lit *= mix(1.0, exp(-viewDist * 0.18), blind);
 #endif
 
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+    lit = cloudSurface(lit, viewDir, viewDist, atmo);
+#endif
     outColor0 = vec4(max(lit, vec3(0.0)), alpha);
 }
 

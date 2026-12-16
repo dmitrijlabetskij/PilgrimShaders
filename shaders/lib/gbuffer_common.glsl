@@ -10,6 +10,7 @@
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/packing.glsl"
+#include "/lib/gloss_options.glsl"
 #include "/lib/iris_compat.glsl"
 
 #if defined(VERTEX_SHADER)
@@ -44,6 +45,9 @@ out vec2 vLm;
 out vec4 vColor;
 out vec3 vWorldNormal;
 flat out int vMatId;
+#ifdef GBUFFER_TERRAIN
+flat out int vNoMipmaps;
+#endif
 
 void main() {
     vUv = (textureMatrix * vec4(vaUV0, 0.0, 1.0)).xy;
@@ -60,10 +64,10 @@ void main() {
 
     int blockId = 0;
     int matId = MAT_DEFAULT;
-
-#ifdef GBUFFER_ENTITY
-    matId = MAT_SKIN_ENTITY;
+#ifdef GBUFFER_TERRAIN
+    vNoMipmaps = 0;
 #endif
+
 #ifdef GBUFFER_HAND
     matId = MAT_HAND;
 #endif
@@ -72,8 +76,14 @@ void main() {
 #endif
 
 #ifdef USE_MC_ENTITY
-    blockId = int(mc_Entity.x + 0.5);
-    if (blockId == BLOCK_FOLIAGE_GROUND) {
+    int mappedBlockId = int(mc_Entity.x + 0.5);
+    blockId = blockMaterialId(mappedBlockId);
+#ifdef GBUFFER_TERRAIN
+    vNoMipmaps = int(blockUsesBaseMip(mappedBlockId));
+    if (blockId >= 10100 && blockId <= 10148) matId = blockId;
+#endif
+    bool isGroundFoliage = blockId == BLOCK_FOLIAGE_GROUND;
+    if (isGroundFoliage) {
         matId = MAT_GROUND_FOLIAGE;
     } else if (blockId == BLOCK_FOLIAGE_CANOPY) {
         matId = MAT_FOLIAGE;
@@ -86,7 +96,7 @@ void main() {
     }
 
     // Flatten crossed-quad normals on grass/flowers so they match ground lighting seamlessly
-    if (blockId == BLOCK_FOLIAGE_GROUND) {
+    if (isGroundFoliage) {
         worldNormal = normalize(mix(worldNormal, vec3(0.0, 1.0, 0.0), 0.78));
     }
 #endif
@@ -98,7 +108,7 @@ void main() {
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
 
 #if defined(USE_MC_ENTITY) && defined(WAVE_ANIMATION) && !defined(NO_WAVING)
-    if (blockId == BLOCK_FOLIAGE_GROUND) {
+    if (isGroundFoliage) {
         matId = MAT_GROUND_FOLIAGE;
     } else if (blockId == BLOCK_FOLIAGE_CANOPY) {
         vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
@@ -126,6 +136,10 @@ in vec2 vLm;
 in vec4 vColor;
 in vec3 vWorldNormal;
 flat in int vMatId;
+#ifdef GBUFFER_TERRAIN
+flat in int vNoMipmaps;
+#include "/lib/material_gloss.glsl"
+#endif
 
 #ifdef GBUFFER_COLOR_ONLY
 /* RENDERTARGETS: 0 */
@@ -139,6 +153,9 @@ layout(location = 1) out vec4 outColor1;
 void main() {
 #ifdef NO_TEXTURE
     vec4 tex = vec4(1.0);
+#elif defined(GBUFFER_TERRAIN) && !defined(NO_ALPHA_TEST)
+    // Keep the original cutout mask for non-mipmapped blocks.
+    vec4 tex = vNoMipmaps != 0 ? textureLod(gtexture, vUv, 0.0) : texture(gtexture, vUv);
 #else
     vec4 tex = texture(gtexture, vUv);
 #endif
@@ -193,6 +210,30 @@ void main() {
     outColor0 = vec4(max(albedoLinear, vec3(0.0)), clamp01(tex.a * vColor.a));
 #else
     outColor0 = vec4(max(albedoLinear, vec3(0.0)), 1.0);
+#endif
+#ifdef GBUFFER_TERRAIN
+    if (matId >= 10100) {
+        vec2 pixel = floor(vUv * vec2(textureSize(gtexture, 0)));
+        float grain = ign(pixel);
+        vec2 gloss = materialGloss(matId, tex.rgb, grain);
+#ifdef ACTIVE_REDSTONE
+        // Only active redstone emits, and only on its red veins.
+        if (matId == 10109 && isVein(10105, tex.rgb)) outColor0.rgb += albedoLinear * 0.55;
+#endif
+        bool ore = matId < 10110;
+        matId = MAT_DEFAULT;
+        vec3 a = abs(n);
+        if (gloss.x > 0.0 && max(a.x, max(a.y, a.z)) > 0.9999) {
+            // Reuse the two normal bytes on axis-aligned faces:
+            // axis/sign + sqrt(strength) (3+5), sharpness + ore + texel seed (2+1+5).
+            int axis = a.x > 0.9999 ? 0 : (a.y > 0.9999 ? 1 : 2);
+            int face = axis * 2 + int(n[axis] < 0.0);
+            float seed = floor(grain * 32.0) + (ore ? 32.0 : 0.0);
+            vec2 code = vec2(float(face * 32) + max(1.0, round(sqrt(gloss.x) * 31.0)), gloss.y * 64.0 + seed);
+            outColor1 = vec4(code / 255.0, skyLight, packBlockLightAndMat(blockLight, MAT_GLINT, ign(gl_FragCoord.xy)));
+            return;
+        }
+    }
 #endif
     outColor1 = packGbufferData(n, skyLight, blockLight, matId, gl_FragCoord.xy);
 #endif

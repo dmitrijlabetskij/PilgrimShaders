@@ -6,6 +6,8 @@
 #include "/lib/packing.glsl"
 #include "/lib/atmosphere.glsl"
 #include "/lib/shadows.glsl"
+#define DEFERRED_LIGHTING
+#include "/lib/light_inputs.glsl"
 #include "/lib/lighting.glsl"
 #include "/lib/iris_compat.glsl"
 
@@ -41,6 +43,10 @@ flat out vec4 vShadowC2;
 flat out vec4 vShadowC3;
 #endif
 
+uniform float frameTimeCounter;
+uniform int isEyeInWater;
+#include "/lib/cloud_resolve.glsl"
+
 void main() {
     vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
     vec2 ndcXY = clipPos.xy / clipPos.w;
@@ -61,6 +67,9 @@ void main() {
     vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
     AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
 
+#ifdef CLOUD_IMMERSION
+    vCloudFog = cameraCloudFog(atmo);
+#endif
     packAtmosphereVaryings(atmo, vAtmoZenith, vAtmoHorizon, vAtmoMie, vAtmoDirect, vAtmoAmbSky);
     vAtmoAmbGround = atmo.ambientGroundColor;
     vAtmoSunDir    = atmo.sunDir;
@@ -79,14 +88,14 @@ void main() {
 
 /* const int colortex0Format = R11F_G11F_B10F; */
 /* const int colortex1Format = RGBA8; */
-/* const int colortex4Format = R11F_G11F_B10F; */
 const bool colortex0Clear = true;
 const bool colortex1Clear = true;
-const bool colortex4Clear = false;
 const bool colortex0MipmapEnabled = false;
 const bool colortex1MipmapEnabled = false;
-const float shadowDistanceRenderMul = 1.0;
-const float entityShadowDistanceMul = 1.0;
+const float shadowDistanceRenderMul = 2.0;
+// Iris multiplies the terrain caster range by this factor before submitting entities.
+// The shadow fragment shader still applies the existing 64-block spherical limit.
+const float entityShadowDistanceMul = ENTITY_SHADOW_RANGE;
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex1;
@@ -94,9 +103,10 @@ uniform sampler2D depthtex0;
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2DShadow shadowtex0;
 uniform sampler2D shadowtex1;
+uniform ivec2 eyeBrightness;
+uniform ivec2 eyeBrightnessSmooth;
 #endif
 
-uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform float frameTimeCounter;
 uniform float far;
@@ -104,8 +114,7 @@ uniform float nightVision;
 uniform float blindness;
 uniform float darknessFactor;
 uniform int isEyeInWater;
-uniform int heldBlockLightValue;
-uniform int heldBlockLightValue2;
+#include "/lib/cloud_resolve.glsl"
 
 in vec3 vWorldRay;
 flat in vec3 vCameraOffset;
@@ -125,15 +134,12 @@ flat in vec4 vShadowC2;
 flat in vec4 vShadowC3;
 #endif
 
-/* RENDERTARGETS: 0,4 */
+/* RENDERTARGETS: 0 */
 layout(location = 0) out vec4 outColor0;
-
-layout(location = 1) out vec4 outOpaqueColor;
 
 void writeOpaqueScene(vec3 color) {
     vec3 hdrColor = max(color, vec3(0.0));
     outColor0 = vec4(hdrColor, 1.0);
-    outOpaqueColor = vec4(hdrColor, 1.0);
 }
 
 void main() {
@@ -151,25 +157,35 @@ void main() {
     if (depth >= 0.999999) {
         vec3 viewDir = safeNormalize(vWorldRay, vec3(0.0, 1.0, 0.0));
         vec3 skyColor;
+        float skyDither = ignCentered(gl_FragCoord.xy);
 #if defined(DIMENSION_NETHER)
         skyColor = getNetherFogAndSkyColor(fogColor);
 #elif defined(DIMENSION_END)
         skyColor = evalEndSky(viewDir, frameTimeCounter);
 #else
         if (isEyeInWater == 1) {
-            skyColor = evalUnderwaterFogColor(viewDir, atmo);
+            skyColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeBrightness, nightVision);
         } else if (isEyeInWater == 2) {
             skyColor = vec3(1.10, 0.28, 0.04);
         } else if (isEyeInWater == 3) {
             skyColor = vec3(0.65, 0.78, 0.90);
         } else {
-            skyColor = evalOverworldSky(viewDir, cameraPosition, atmo, frameTimeCounter, true);
+            skyDither *= skyDitherWeight(viewDir, atmo);
+            skyColor = evalOverworldSky(viewDir, atmo, frameTimeCounter, getCelestialProjection());
+#ifdef CLOUDS_ENABLED
+            skyColor = compositeClouds(skyColor);
+#else
+            skyColor = blendSimpleClouds(skyColor, viewDir, cameraPosition, SIMPLE_CLOUD_FAR, atmo, frameTimeCounter, 1.0);
+#endif
         }
 #endif
         float blindSky = clamp01(max(blindness, darknessFactor));
         skyColor *= (1.0 - blindSky);
         // Micro-dither breaks 5-bit blue mantissa stepping in R11F_G11F_B10F sky gradients
-        skyColor *= 1.0 + ignCentered(gl_FragCoord.xy) * (1.0 / 64.0);
+        skyColor *= 1.0 + skyDither * (1.0 / 64.0);
+#ifdef CLOUD_IMMERSION
+        skyColor = mix(skyColor, vCloudFog.rgb, cloudOpacity(viewDir, 64.0));
+#endif
         writeOpaqueScene(skyColor);
         return;
     }
@@ -192,6 +208,14 @@ void main() {
     unpackGbufferData(gbuf1, worldNormal, skyLight, blockLight, matId);
 
     LightingInputs lin;
+    lin.gloss = vec3(0.0);
+    if (matId == MAT_GLINT) {
+        ivec2 code = ivec2(round(gbuf1.rg * 255.0));
+        int face = code.x >> 5;
+        worldNormal = vec3(0.0);
+        worldNormal[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
+        lin.gloss = vec3(sq(float(code.x & 31) / 31.0), float(code.y >> 6), float(code.y & 63));
+    }
     lin.albedoLinear = albedoLinear;
     lin.worldNormal = worldNormal;
     lin.feetPos = feetPos;
@@ -212,9 +236,9 @@ void main() {
     lit = mix(lit, evalEndFogColor(viewDir), endFogAmount(viewDist));
 #else
     float distantShade = 1.0;
-    // Skip shadow sampling completely inside sealed caves (skyLight <= 0.02)
+    // Skip shadow sampling completely inside sealed caves (skyLight <= DIRECT_SKYLIGHT_MIN)
     // or on first-person hand (matId == MAT_HAND) to avoid third-person self-shadow jitter
-    if (skyLight <= SKYLIGHT_CUTOFF || matId == MAT_HAND) {
+    if (skyLight <= DIRECT_SKYLIGHT_MIN || matId == MAT_HAND) {
         lin.shadowFactor = (matId == MAT_HAND) ? smoothstep(0.40, 0.95, skyLight) : 0.0;
     } else {
         mat4 shadowVP = mat4(vShadowC0, vShadowC1, vShadowC2, vShadowC3);
@@ -228,16 +252,17 @@ void main() {
             worldNormal,
             NdotL,
             shadowVP,
-            shadowDistance,
+            shadowDistance, viewDist,
             float(shadowMapResolution),
             gl_FragCoord.xy,
             atmo.shadowFade,
+            atmo.rainStrength,
             skyLight,
             isFoliage
         );
 
-        float radiusSq = dot(shadowClip.xy, shadowClip.xy);
-        if (matId != MAT_EMISSIVE && matId != MAT_LAVA && radiusSq > 0.78 * 0.78) {
+        float rangeRatio = viewDist / shadowDistance;
+        if (matId != MAT_EMISSIVE && matId != MAT_LAVA && rangeRatio > SHADOW_FADE_START) {
             // Skylight alone leaves exposed foliage as bright as the terrain.
             // Approximate occlusion by material and orientation beyond the map.
             float faceShade = 0.75 + 0.25 * max(worldNormal.y, 0.0)
@@ -246,14 +271,15 @@ void main() {
             if (matId == MAT_GROUND_FOLIAGE) {
                 materialShade = 0.58;
             }
-            distantShade = mix(1.0, materialShade, shadowMapFade(sqrt(radiusSq)));
+            distantShade = mix(1.0, materialShade, shadowMapFade(rangeRatio));
         }
     }
 
     vec3 lit = shadeOverworldSurface(lin, atmo) * distantShade;
+    vec2 airFogExposure = overworldAirFogExposure(skyLight, eyeBrightnessSmooth.y);
     lit = applyOverworldMediumAndFog(
-        lit, viewDir, feetPos, viewDist, far, atmo, cameraPosition.y,
-        isEyeInWater, blindness, darknessFactor
+        lit, viewDir, feetPos, viewDist, far, atmo, cameraPosition.y, airFogExposure,
+        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
     );
 #endif
 
@@ -266,6 +292,9 @@ void main() {
 #endif
 
     lit *= 1.0 + ignCentered(gl_FragCoord.xy) * (1.0 / 64.0);
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+    lit = cloudSurface(lit, viewDir, viewDist, atmo);
+#endif
     writeOpaqueScene(lit);
 }
 

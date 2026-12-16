@@ -1,0 +1,33 @@
+// Iris-only inputs. Keep the portable lighting core free of backend uniforms.
+#include "/lib/light_options.glsl"
+#include "/lib/light_palette.glsl"
+uniform vec3 cameraPosition;
+uniform int heldBlockLightValue;
+uniform int heldBlockLightValue2;
+
+#ifdef COLORED_HANDLIGHT
+uniform int heldItemId;
+uniform int heldItemId2;
+
+vec3 heldTint(int item) {
+    int i = item - 11000;
+    return i >= 0 && i < 12 ? LIGHT_COLORS[i] : vec3(1.02, 0.75, 0.44);
+}
+vec3 handTint() {
+    float a = float(heldBlockLightValue);
+    float b = float(heldBlockLightValue2);
+    return (heldTint(heldItemId) * a + heldTint(heldItemId2) * b) / max(a + b, 1.0);
+}
+#endif
+
+#ifdef USE_LIGHT_GRID
+#include "/lib/light_grid.glsl"
+uniform sampler3D pilgrimLightSampler;
+uniform sampler3D pilgrimDirectionSampler;
+vec3 gridUV(vec3 pos) {
+    return lightGridPosition(pos, cameraPosition) / vec3(LIGHT_GRID_SIZE);
+}
+float gridFade(vec3 pos) {
+    return 1.0 - smoothstep(float(COLOR_VIEW_DISTANCE - 5), float(COLOR_VIEW_DISTANCE), length(pos));
+}
+#endif

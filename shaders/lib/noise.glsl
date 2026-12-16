@@ -37,9 +37,13 @@ float valueNoise2D(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+#ifdef WATER_NOISE_TABLE
+uniform sampler2D waterNoiseTable;
+#endif
+
 // C2-continuous quintic periodic 2D value noise + analytical gradient: vec3(val, ddx, ddz).
 // Eliminates cubic crease lines in mirror-like water reflections while wrapping on 64-block torus.
-vec3 valueNoise2DGradAniso(vec2 p, ivec2 periodMask, ivec2 seedOffset) {
+vec3 valueNoise2DGradAniso(vec2 p, ivec2 periodMask, ivec2 seedOffset, int row) {
     vec2 i = floor(p);
     vec2 f = p - i;
     vec2 f2 = f * f;
@@ -48,6 +52,10 @@ vec3 valueNoise2DGradAniso(vec2 p, ivec2 periodMask, ivec2 seedOffset) {
     vec2 du = 30.0 * f2 * (f1 * f1);
 
     ivec2 ip0 = ivec2(i);
+#ifdef WATER_NOISE_TABLE
+    vec4 corners = texelFetch(waterNoiseTable, (ip0 & periodMask) + ivec2(0, row), 0);
+    float a = corners.x, b = corners.y, c = corners.z, d = corners.w;
+#else
     ivec2 p00 = (ip0 & periodMask) + seedOffset;
     ivec2 p10 = ((ip0 + ivec2(1, 0)) & periodMask) + seedOffset;
     ivec2 p01 = ((ip0 + ivec2(0, 1)) & periodMask) + seedOffset;
@@ -57,6 +65,7 @@ vec3 valueNoise2DGradAniso(vec2 p, ivec2 periodMask, ivec2 seedOffset) {
     float b = hash21(p10);
     float c = hash21(p01);
     float d = hash21(p11);
+#endif
 
     float k1 = b - a;
     float k2 = c - a;
@@ -78,19 +87,25 @@ float cloudFbm(vec2 p) {
     return sum;
 }
 
-// Cubic value noise and its gradient from one set of four hashes.
-vec3 valueNoise2DWithGradient(vec2 p) {
+// Save the cell coefficients so callers can defer the gradient until needed.
+float sampleValueNoise2D(vec2 p, out vec2 fraction, out vec3 coefficients) {
     ivec2 cell = ivec2(floor(p));
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    vec2 du = 6.0 * f * (1.0 - f);
-    float a = hash21(cell);
-    float b = hash21(cell + ivec2(1, 0));
-    float c = hash21(cell + ivec2(0, 1));
-    float d = hash21(cell + ivec2(1, 1));
-    float crossTerm = a - b - c + d;
-    vec2 gradient = du * (vec2(b - a, c - a) + crossTerm * u.yx);
-    return vec3(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), gradient);
+    fraction = fract(p);
+    vec2 u = fraction * fraction * (3.0 - 2.0 * fraction);
+    uint base = uint(cell.x) * 374761393u + uint(cell.y) * 668265263u;
+    const float scale = 1.0 / 16777216.0;
+    float a = float(pcgHash(base) & 0xffffffu) * scale;
+    float b = float(pcgHash(base + 374761393u) & 0xffffffu) * scale;
+    float c = float(pcgHash(base + 668265263u) & 0xffffffu) * scale;
+    float d = float(pcgHash(base + 1043026656u) & 0xffffffu) * scale;
+    coefficients = vec3(b - a, c - a, a - b - c + d);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float valueNoise2DSlope(vec2 fraction, vec3 coefficients, vec2 direction) {
+    vec2 u = fraction * fraction * (3.0 - 2.0 * fraction);
+    vec2 du = 6.0 * fraction * (1.0 - fraction);
+    return dot(du * (coefficients.xy + coefficients.z * u.yx), direction);
 }
 
 #endif // LIB_NOISE_GLSL

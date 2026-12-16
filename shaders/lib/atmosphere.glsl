@@ -10,6 +10,16 @@
 // Zero LUT / sky-texture reads. Pure analytical scattering approximations.
 // =============================================================================
 
+const float DIRECT_SKYLIGHT_MIN = 0.20;
+
+float diffuseSkylightVisibility(float skyLight) {
+    return skyLight * sqrt(max(skyLight, 0.0));
+}
+
+float directSkylightVisibility(float skyLight) {
+    return smoothstep(DIRECT_SKYLIGHT_MIN, 0.67, skyLight);
+}
+
 struct AtmosphereState {
     vec3 sunDir;
     vec3 moonDir;
@@ -26,6 +36,15 @@ struct AtmosphereState {
     vec3 ambientSkyColor;
     vec3 ambientGroundColor;
 };
+
+// Shared cutoff for the ray pass, full-resolution resolve and water glints.
+float weatherSunDetail(float rain) {
+#ifdef WEATHER_SHADOWS
+    return 1.0 - smoothstep(0.75, 0.95, rain);
+#else
+    return 1.0;
+#endif
+}
 
 AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStrength) {
     AtmosphereState atmo;
@@ -67,9 +86,9 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     atmo.mieColor  = mix(mieDay, mieSunset, atmo.sunsetFactor) * (1.0 - 0.80 * atmo.rainStrength);
 
     // Direct sun/moon light color (daylight stays crisp; night moonlight is soft and moody)
-    vec3 sunLightNoon   = vec3(1.95, 1.80, 1.50);
-    vec3 sunLightSunset = vec3(1.95, 0.78, 0.30);
-    vec3 moonLight      = vec3(0.042, 0.060, 0.105);
+    vec3 sunLightNoon   = vec3(1.65, 1.58, 1.46);
+    vec3 sunLightSunset = vec3(1.65, 1.19, 0.82);
+    vec3 moonLight      = vec3(0.054, 0.062, 0.076);
     vec3 sunDirect = mix(sunLightSunset, sunLightNoon, smoothstep(0.0, 0.32, max(sunY, 0.0)));
     vec3 direct = mix(moonLight, sunDirect, smoothstep(-0.04, 0.08, sunY));
     // Fade direct intensity softly during dawn/dusk shadow-flip transition
@@ -78,7 +97,9 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
 
     // Hemisphere sky ambient (soft fill at night so moon shadows aren't overly harsh)
     vec3 nightFloor = mix(vec3(0.006, 0.009, 0.016), vec3(0.010, 0.014, 0.022), atmo.dayFactor);
-    atmo.ambientSkyColor = mix(atmo.zenithColor, atmo.horizonColor, 0.45) * mix(0.42, 0.34, atmo.dayFactor) + nightFloor;
+    vec3 skyIrradiance = mix(atmo.zenithColor, atmo.horizonColor, 0.45);
+    skyIrradiance = mix(vec3(luminance(skyIrradiance)), skyIrradiance, 0.60);
+    atmo.ambientSkyColor = skyIrradiance * mix(0.42, 0.34, atmo.dayFactor) + nightFloor;
     atmo.ambientGroundColor = atmo.ambientSkyColor * mix(0.56, 0.36, atmo.dayFactor);
 
     return atmo;
@@ -182,10 +203,19 @@ vec3 evalProceduralStars(vec3 viewDir, AtmosphereState atmo, float timeSec) {
     return starTint * (shape * twinkle * starVisibility * 1.45);
 }
 
+vec2 cloudWind(float timeSec) {
+    return vec2(0.0083, 0.0025) * timeSec;
+}
+
 #ifdef CLOUDS_ENABLED
 const float CLOUD_BASE = 176.0;
 const float CLOUD_TOP = 244.0;
+const float CLOUD_UPPER_FADE_START = CLOUD_TOP - 12.0;
 const float CLOUD_FAR = 1560.0;
+
+float cloudViewFromAbove(float cameraY) {
+    return smoothstep(CLOUD_UPPER_FADE_START, CLOUD_TOP, cameraY);
+}
 
 bool intersectCloudLayer(vec3 viewDir, float cameraY, out vec2 interval) {
     if (abs(viewDir.y) < 1e-5) {
@@ -197,37 +227,48 @@ bool intersectCloudLayer(vec3 viewDir, float cameraY, out vec2 interval) {
     return interval.y > interval.x;
 }
 
-vec2 cloudWind(float timeSec) {
-    return vec2(0.0083, 0.0025) * timeSec;
-}
-
-// Returns density and the amount of direct light on the billow. The noise
-// gradient gives a lighting direction without marching another ray to the sun.
-vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float rain, vec3 lightDir, float detailWeight) {
+// Returns density and direct lighting. Empty probes skip the noise slopes.
+vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float cutoff, vec2 lightDir, float detail, float footprint) {
     float h = clamp01((worldPos.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE));
-    float envelope = smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.59, 1.0, h));
     vec2 p = worldPos.xz * (1.0 / 105.0) + wind;
-    vec3 mass = valueNoise2DWithGradient(p + vec2(-0.15, 0.27) * h);
-    float cutoff = mix(0.55, 0.35, rain) + 0.16 * h * h;
-    // A wide sample averages both sides of the cloud boundary. Broadening
-    // the density ramp keeps cloud cover when fine noise is filtered out.
-    float filterWidth = 0.085 * (1.0 - detailWeight);
-    if (mass.x + 0.16 * detailWeight + filterWidth <= cutoff) {
+    vec2 massFraction;
+    vec3 massCoefficients;
+    float mass = sampleValueNoise2D(p + vec2(-0.15, 0.27) * h, massFraction, massCoefficients);
+    cutoff += 0.16 * h * h;
+
+    // Widen the density ramp as fine structure falls below the sampling footprint.
+    float filterWidth = 0.085 * (1.0 - detail) + 0.11 * smoothstep(48.0, 190.0, footprint);
+    float billowStrength = 0.32 * detail;
+    if (mass + 0.5 * billowStrength + filterWidth <= cutoff) {
         return vec2(0.0);
     }
 
-    float contour = mass.x;
-    vec2 gradient = mass.yz;
-    if (detailWeight > 0.0) {
-        const mat2 rotation = mat2(0.80, -0.60, 0.60, 0.80);
-        vec3 billows = valueNoise2DWithGradient(rotation * p * 2.85 + vec2(5.3, 17.1)
-                                              + vec2(0.90, -0.67) * h);
-        contour += (billows.x - 0.5) * (0.32 * detailWeight);
-        gradient += transpose(rotation) * billows.yz * (2.85 * 0.32 * detailWeight);
+    // Dense billows extend farther above and below their softer edges.
+    float relief = mass - 0.5;
+    float base = max(0.0, 0.025 - 0.07 * relief);
+    float top = min(1.0, 0.97 + 0.10 * relief);
+    float envelope = smoothstep(base, 0.15, h) * (1.0 - smoothstep(0.59 + 0.12 * relief, top, h));
+
+    if (envelope <= 0.002) return vec2(0.0);
+    const mat2 rotation = mat2(0.80, -0.60, 0.60, 0.80);
+    vec2 billowFraction;
+    vec3 billowCoefficients;
+    float contour = mass;
+    if (detail > 0.0) {
+        float billow = sampleValueNoise2D(rotation * p * 2.85 + vec2(5.3, 17.1)
+                                         + vec2(0.90, -0.67) * h, billowFraction, billowCoefficients);
+        contour += (billow - 0.5) * billowStrength;
     }
     float density = smoothstep(-filterWidth, 0.19 + filterWidth, contour - cutoff) * envelope;
+    if (density <= 0.002) {
+        return vec2(0.0);
+    }
 
-    float towardLight = -dot(gradient, lightDir.xz);
+    float towardLight = -valueNoise2DSlope(massFraction, massCoefficients, lightDir);
+    if (detail > 0.0) {
+        towardLight -= valueNoise2DSlope(billowFraction, billowCoefficients, rotation * lightDir)
+                     * (2.85 * billowStrength);
+    }
     float light = clamp(0.28 + 0.62 * h + 0.46 * towardLight - 0.28 * density, 0.07, 0.96);
     return vec2(density, light);
 }
@@ -236,50 +277,97 @@ vec3 cloudRadiance(float light, float forwardScatter, AtmosphereState atmo) {
     vec3 ambient = atmo.ambientSkyColor * 0.92 + vec3(luminance(atmo.ambientSkyColor) * 0.38);
     return ambient + atmo.directLightColor * (light * (0.90 + forwardScatter * 0.30));
 }
+#else
+const float SIMPLE_CLOUD_FAR = 1280.0;
+
+// One horizontal layer, one noise sample, no cloud buffer or ray marching.
+vec3 blendSimpleClouds(vec3 background, vec3 viewDir, vec3 origin, float maxDistance,
+                       AtmosphereState atmo, float timeSec, float visibility) {
+    const float SIMPLE_CLOUD_HEIGHT = 210.0;
+    float height = SIMPLE_CLOUD_HEIGHT - origin.y;
+    if (height * viewDir.y <= 0.0 || abs(viewDir.y) < 1e-4) return background;
+    float distanceAlongRay = height / viewDir.y;
+    if (distanceAlongRay >= min(maxDistance, SIMPLE_CLOUD_FAR)) return background;
+
+    vec2 p = (origin.xz + viewDir.xz * distanceAlongRay) * (1.0 / 105.0) + cloudWind(timeSec);
+    const mat2 rotation = mat2(0.80, -0.60, 0.60, 0.80);
+    float density = valueNoise2D(rotation * p * vec2(0.85, 1.2));
+    float cutoff = mix(0.53, 0.35, atmo.rainStrength);
+    float opacity = smoothstep(cutoff, cutoff + 0.22, density);
+    opacity *= (1.0 - smoothstep(600.0, SIMPLE_CLOUD_FAR, distanceAlongRay))
+             * smoothstep(1.0, 7.0, abs(height)) * visibility;
+    float direct = (viewDir.y < 0.0 ? 0.72 : 0.44) + 0.15 * opacity;
+    vec3 cloudColor = atmo.ambientSkyColor + vec3(0.3 * luminance(atmo.ambientSkyColor))
+                    + atmo.directLightColor * direct;
+    return mix(background, cloudColor, opacity);
+}
 #endif
 
-vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo, float timeSec) {
+vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
+                          float timeSec, float pixelAngle, float jitter, vec2 interval) {
 #ifndef CLOUDS_ENABLED
     return vec4(0.0);
 #else
-    vec2 interval;
-    if (!intersectCloudLayer(viewDir, cameraPos.y, interval)) {
-        return vec4(0.0);
-    }
-
-    // Keep sample positions anchored at the entry point when the exit plane
-    // moves a long way with a small change in viewing angle.
-    const int MAX_STEPS = 24;
+    // Keep the near steps anchored at the entry plane. March the remaining
+    // distance with three coarse probes, even if the ray began inside the layer.
+    const float DETAIL_FADE_START = 140.0;
+    const float DISTANT_START = 400.0;
+    const int NEAR_STEPS = 15; // Geometric step growth covers the first 400 blocks.
+    const int DISTANT_STEPS = 3;
+    int distantStepsLeft = DISTANT_STEPS;
     float stride = 8.0;
+    float cutoff = mix(0.55, 0.35, atmo.rainStrength);
     float extinction = mix(0.060, 0.095, atmo.rainStrength);
-    float forwardScatter = sq(sq(clamp01(dot(viewDir, atmo.shadowLightDir))));
+    float overhead = cloudViewFromAbove(cameraPos.y) * float(viewDir.y < 0.0);
+    float elevation = abs(viewDir.y);
+    float pixelSlope = pixelAngle / max(elevation, 0.10);
+    float grazing = 1.0 - smoothstep(0.04, 0.13, elevation);
     vec2 wind = cloudWind(timeSec);
-    vec3 sum = vec3(0.0);
+    float directLight = 0.0;
     float transmittance = 1.0;
     float segmentStart = interval.x;
-    for (int i = 0; i < MAX_STEPS; ++i) {
-        float segmentEnd = min(interval.y, segmentStart + stride);
-        float segmentLength = segmentEnd - segmentStart;
-        if (segmentLength <= 0.0) {
-            break;
+    for (int i = 0; i < NEAR_STEPS + DISTANT_STEPS && segmentStart < interval.y; ++i) {
+        bool distant = segmentStart >= DISTANT_START;
+        float segmentEnd;
+        if (distant) {
+            segmentEnd = distantStepsLeft == 1 ? interval.y
+                       : mix(segmentStart, interval.y, 1.0 / float(distantStepsLeft));
+            --distantStepsLeft;
+        } else {
+            segmentEnd = min(interval.y, min(segmentStart + stride, DISTANT_START));
+            stride *= 1.17;
         }
-        float detailWeight = 1.0 - smoothstep(14.0, 46.0, segmentLength);
-        float distanceAlongRay = segmentStart + 0.5 * segmentLength;
-        segmentStart = segmentEnd;
-        stride *= 1.17;
 
-        // Also fade by sample distance when the camera is inside a cloud:
-        // the entry can be at zero while the visible cloud is far away.
-        float distanceFade = 1.0 - smoothstep(550.0, CLOUD_FAR, distanceAlongRay);
+        float segmentLength = segmentEnd - segmentStart;
+        // A small screen-stable offset breaks up aligned bands without temporal noise.
+        float jitterDistance = 0.18 * jitter * min(segmentLength, 40.0)
+                             * smoothstep(8.0, 50.0, segmentLength);
+        float distanceAlongRay = segmentStart + 0.5 * segmentLength + jitterDistance;
+        segmentStart = segmentEnd;
+
+        // Fade unresolved far structure into the atmospheric horizon.
+        float grazingFade = 1.0 - grazing * smoothstep(240.0, 530.0, distanceAlongRay);
+        float coverage = 1.0 - smoothstep(70.0, 200.0, segmentLength);
+        if (coverage * grazingFade <= 0.001) {
+            continue;
+        }
+
+        float footprint = max(segmentLength, distanceAlongRay * pixelSlope);
+        float detail = (1.0 - smoothstep(14.0, 46.0, footprint))
+                     * (1.0 - smoothstep(DETAIL_FADE_START, DISTANT_START, distanceAlongRay));
+
         vec2 sampleData = sampleCloudVolume(
-            cameraPos + viewDir * distanceAlongRay, wind, atmo.rainStrength,
-            atmo.shadowLightDir, detailWeight
+            cameraPos + viewDir * distanceAlongRay, wind, cutoff,
+            atmo.shadowLightDir.xz, detail, footprint
         );
         if (sampleData.x <= 0.002) {
             continue;
         }
-        float opacity = 1.0 - exp(-sampleData.x * distanceFade * extinction * segmentLength);
-        sum += transmittance * opacity * cloudRadiance(sampleData.y, forwardScatter, atmo);
+        float distanceFade = 1.0 - smoothstep(550.0, CLOUD_FAR, distanceAlongRay);
+        // Dense cores obscure the ground when looking down through the layer.
+        float density = sampleData.x * (1.0 + 1.4 * overhead * smoothstep(0.30, 0.78, sampleData.x));
+        float opacity = 1.0 - exp(-density * distanceFade * grazingFade * extinction * segmentLength * coverage);
+        directLight += transmittance * opacity * sampleData.y;
         transmittance *= 1.0 - opacity;
         if (transmittance < 0.015) {
             break;
@@ -291,49 +379,91 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo, fl
         return vec4(0.0);
     }
     float visibility = 1.0 - smoothstep(720.0, CLOUD_FAR, interval.x);
-    vec3 color = mix(atmo.horizonColor, sum / opacity, visibility);
-    return vec4(color, opacity * visibility * mix(0.93, 1.0, atmo.rainStrength));
+    float forwardScatter = sq(sq(clamp01(dot(viewDir, atmo.shadowLightDir))));
+    vec3 radiance = cloudRadiance(directLight / opacity, forwardScatter, atmo);
+    vec3 color = mix(atmo.horizonColor, radiance, visibility);
+    return vec4(color, opacity * visibility * mix(0.93, 1.0, max(overhead, atmo.rainStrength)));
 #endif
 }
 
-// Complete Overworld sky (gradient + stars + sun/moon discs + clouds)
-vec3 evalOverworldSky(
-    vec3 viewDir,
-    vec3 cameraPos,
-    AtmosphereState atmo,
-    float timeSec,
-    bool includeDiscsAndClouds
-) {
-    vec3 sky = evalSkyGradient(viewDir, atmo);
-    if (!includeDiscsAndClouds) {
-        return sky;
+// Reduce HDR grain in the bright solar aureole, retaining dither in dim gradients.
+float skyDitherWeight(vec3 viewDir, AtmosphereState atmo) {
+    float halo = smoothstep(0.75, 0.98, dot(viewDir, atmo.sunDir));
+    return 1.0 - 0.6 * halo * smoothstep(-0.04, 0.10, atmo.sunDir.y);
+}
+
+struct CelestialProjection {
+    vec3 forward;
+    float focalY;
+    float edge;
+};
+
+// In units of half the viewport height, these radii give the mean apparent
+// sizes on Earth on a 34 cm tall display viewed from about 60 cm.
+const float SUN_SCREEN_RADIUS = 0.0163;
+const float MOON_SCREEN_RADIUS = 0.0160;
+
+float lunarMare(vec2 pos, vec2 center, vec2 radius) {
+    vec2 delta = (pos - center) / radius;
+    return 1.0 - smoothstep(0.46, 1.30, dot(delta, delta));
+}
+
+float lunarAlbedo(vec2 pos) {
+    float relief = valueNoise2D(pos * 6.0 + vec2(3.1, 5.7));
+    vec2 surface = pos + vec2(0.14, -0.10) * (relief - 0.5);
+
+    // Stylized near-side lunar maria and the bright southern highlands.
+    float maria = lunarMare(surface, vec2(-0.47, 0.04), vec2(0.27, 0.39));
+    maria = max(maria, lunarMare(surface, vec2(-0.30, 0.35), vec2(0.29, 0.26)));
+    maria = max(maria, lunarMare(surface, vec2(0.18, 0.29), vec2(0.25, 0.21)));
+    maria = max(maria, lunarMare(surface, vec2(0.35, 0.04), vec2(0.28, 0.20)));
+    maria = max(maria, lunarMare(surface, vec2(0.61, 0.22), vec2(0.14, 0.15)));
+    maria = max(maria, lunarMare(surface, vec2(-0.18, -0.32), vec2(0.23, 0.17)));
+    float craterRays = lunarMare(pos, vec2(-0.12, -0.58), vec2(0.16, 0.12));
+    float albedo = 0.70 - 0.36 * maria + 0.12 * relief + 0.14 * craterRays;
+    float limb = 0.81 + 0.19 * sqrt(clamp01(1.0 - dot(pos, pos)));
+    return albedo * limb;
+}
+
+vec3 evalCelestialDiscs(vec3 viewDir, AtmosphereState atmo, CelestialProjection projection,
+                        float sunIntensity, float moonIntensity) {
+    float sunDepth = dot(atmo.sunDir, projection.forward);
+    bool sunInFront = sunDepth > 0.0;
+    vec3 axis = sunInFront ? atmo.sunDir : atmo.moonDir;
+    float axisDepth = abs(sunDepth);
+    float rayDepth = dot(viewDir, projection.forward);
+    if (min(rayDepth, axisDepth) <= 1e-4) return vec3(0.0);
+
+    // Both rays intersect the same plane. Measure their separation in units
+    // of half the viewport height so even off-center discs keep their size.
+    vec3 offset = (viewDir / rayDepth - axis / axisDepth) * projection.focalY;
+    float radius = sunInFront ? SUN_SCREEN_RADIUS : MOON_SCREEN_RADIUS;
+    float edge = min(projection.edge, 0.5 * radius);
+    float disc = 1.0 - smoothstep(sq(radius - edge), sq(radius + edge), dot(offset, offset));
+    if (disc <= 0.0) return vec3(0.0);
+
+    if (sunInFront) {
+        float visibility = smoothstep(-0.06, 0.04, axis.y) * (1.0 - 0.88 * atmo.rainStrength);
+        vec3 color = mix(vec3(1.0, 0.45, 0.15), vec3(1.0, 0.96, 0.88), smoothstep(0.0, 0.25, axis.y));
+        return color * (disc * visibility * sunIntensity);
     }
+
+    float visibility = smoothstep(-0.04, 0.08, axis.y) * (1.0 - 0.85 * atmo.rainStrength);
+    vec3 vertical = vec3(0.0, 1.0, 0.0);
+    vec3 up = safeNormalize(vertical * axisDepth - axis * projection.forward.y, vec3(0.0, 1.0, 0.0));
+    vec3 right = cross(projection.forward, up);
+    vec2 pos = vec2(dot(offset, right), dot(offset, up)) / radius;
+    return vec3(0.82, 0.88, 1.0) * (lunarAlbedo(pos) * disc * visibility * moonIntensity);
+}
+
+// Overworld sky behind the cloud layer.
+vec3 evalOverworldSky(vec3 viewDir, AtmosphereState atmo, float timeSec, CelestialProjection projection) {
+    vec3 sky = evalSkyGradient(viewDir, atmo);
 
     // Procedural twinkling stars
     sky += evalProceduralStars(viewDir, atmo, timeSec);
 
-    // Procedural Sun disc with soft corona
-    float sunDot = dot(viewDir, atmo.sunDir);
-    float sunDisc = smoothstep(0.9987, 0.9994, sunDot);
-    float sunShow = smoothstep(-0.06, 0.04, atmo.sunDir.y) * (1.0 - 0.88 * atmo.rainStrength);
-    vec3 sunDiscColor = mix(vec3(1.0, 0.45, 0.15), vec3(1.0, 0.96, 0.88), smoothstep(0.0, 0.25, max(atmo.sunDir.y, 0.0)));
-    sky += sunDiscColor * (sunDisc * 14.0 * sunShow);
-
-    // Procedural Moon disc with simple crater shading
-    float moonDot = dot(viewDir, atmo.moonDir);
-    float moonDisc = smoothstep(0.9990, 0.9995, moonDot);
-    if (moonDisc > 0.001) {
-        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.001), atmo.moonDir));
-        vec3 up = cross(atmo.moonDir, right);
-        vec2 moonUV = vec2(dot(viewDir, right), dot(viewDir, up)) * 95.0;
-        float crater = valueNoise2D(moonUV * 2.2) * 0.35 + valueNoise2D(moonUV * 5.0) * 0.18;
-        float moonShow = smoothstep(-0.04, 0.08, atmo.moonDir.y) * (1.0 - 0.85 * atmo.rainStrength);
-        sky += vec3(0.75, 0.84, 1.0) * (1.65 * (0.75 + crater * 0.45) * moonDisc * moonShow);
-    }
-
-    // Analytical clouds layered smoothly in front of stars/sun/moon
-    vec4 clouds = evalProceduralClouds(viewDir, cameraPos, atmo, timeSec);
-    sky = mix(sky, clouds.rgb, clouds.a);
+    sky += evalCelestialDiscs(viewDir, atmo, projection, 14.0, 1.65);
 
     return sky;
 }
@@ -343,27 +473,20 @@ vec3 evalWaterReflectionSky(
     vec3 viewDir,
     vec3 cameraPos,
     AtmosphereState atmo,
-    float timeSec
+    float timeSec,
+    CelestialProjection projection
 ) {
     vec3 sky = evalSkyGradient(viewDir, atmo);
 
-    float sunDot = dot(viewDir, atmo.sunDir);
-    float sunDisc = smoothstep(0.9987, 0.9994, sunDot);
-    float sunShow = smoothstep(-0.06, 0.04, atmo.sunDir.y) * (1.0 - 0.88 * atmo.rainStrength);
-    vec3 sunDiscColor = mix(vec3(1.0, 0.45, 0.15), vec3(1.0, 0.96, 0.88), smoothstep(0.0, 0.25, max(atmo.sunDir.y, 0.0)));
-    sky += sunDiscColor * (sunDisc * 12.0 * sunShow);
-
-    float moonDot = dot(viewDir, atmo.moonDir);
-    float moonDisc = smoothstep(0.9990, 0.9995, moonDot);
-    float moonShow = smoothstep(-0.04, 0.08, atmo.moonDir.y) * (1.0 - 0.85 * atmo.rainStrength);
-    sky += vec3(0.75, 0.84, 1.0) * (1.4 * moonDisc * moonShow);
+    sky += evalCelestialDiscs(viewDir, atmo, projection, 12.0, 1.4);
 
 #ifdef CLOUDS_ENABLED
     vec2 interval;
     if (intersectCloudLayer(viewDir, cameraPos.y, interval)) {
         float distanceAlongRay = mix(interval.x, interval.y, 0.42);
         vec2 sampleData = sampleCloudVolume(
-            cameraPos + viewDir * distanceAlongRay, cloudWind(timeSec), atmo.rainStrength, atmo.shadowLightDir, 1.0
+            cameraPos + viewDir * distanceAlongRay, cloudWind(timeSec),
+            mix(0.55, 0.35, atmo.rainStrength), atmo.shadowLightDir.xz, 1.0, 0.0
         );
         if (sampleData.x > 0.002) {
             float visibility = 1.0 - smoothstep(720.0, CLOUD_FAR, interval.x);
@@ -373,12 +496,21 @@ vec3 evalWaterReflectionSky(
             sky = mix(sky, cloudColor, opacity);
         }
     }
+#else
+    sky = blendSimpleClouds(sky, viewDir, cameraPos, SIMPLE_CLOUD_FAR, atmo, timeSec, 1.0);
 #endif
 
     return sky;
 }
 
-// Atmospheric aerial fog for Overworld terrain & translucents
+// Local exposure controls scattering around surfaces. The camera's exposure
+// is used separately for the distant transition into open sky.
+vec2 overworldAirFogExposure(float surfaceSkyLight, int cameraSkyBrightness) {
+    float localExposure = diffuseSkylightVisibility(surfaceSkyLight);
+    float openAir = smoothstep(0.45, 0.90, float(cameraSkyBrightness) / 240.0);
+    return vec2(localExposure, openAir);
+}
+
 vec3 applyOverworldFog(
     vec3 color,
     vec3 viewDir,
@@ -386,35 +518,63 @@ vec3 applyOverworldFog(
     float viewDist,
     float farPlane,
     AtmosphereState atmo,
-    float cameraY
+    float cameraY,
+    vec2 airFogExposure
 ) {
     float density = FOG_DENSITY;
-    if (density <= 0.001) {
+    if (density <= 0.001 || max(airFogExposure.x, airFogExposure.y) <= 0.0) {
         return color;
     }
 
-    // Distance exponential fog + subtle valley height mist
     float distRatio = viewDist / max(farPlane, 32.0);
+    if (airFogExposure.x == 0.0 && distRatio <= 0.74) return color;
     float worldY = feetPos.y + cameraY;
-    float heightMist = exp(-max(worldY - 62.0, 0.0) * 0.032) * (0.28 + 0.55 * atmo.rainStrength + 0.35 * atmo.sunsetFactor);
+    float heightMist = exp(-max(worldY - 62.0, 0.0) * 0.032)
+                     * (0.28 + 0.55 * atmo.rainStrength) * airFogExposure.y;
+    float fogAmount = 1.0 - exp(-viewDist * (0.00065 + 0.0028 * atmo.rainStrength) * density);
+    fogAmount += (1.0 - exp(-viewDist * 0.0028 * heightMist * density)) * 0.14;
+    fogAmount *= airFogExposure.x * mix(0.35, 1.0, airFogExposure.y);
 
-    float fogAmount = 1.0 - exp(-viewDist * (0.0009 + 0.0038 * atmo.rainStrength) * density);
-    fogAmount += (1.0 - exp(-viewDist * 0.0028 * heightMist * density)) * 0.35;
+    float horizonBlend = smoothstep(0.20, 0.80, distRatio) * airFogExposure.y;
+    if (horizonBlend == 0.0) {
+        return mix(color, atmo.ambientSkyColor, clamp01(fogAmount));
+    }
+    vec3 skyColor = evalSkyGradient(viewDir, atmo);
+    vec3 fogColor = mix(atmo.ambientSkyColor, skyColor, horizonBlend);
+    color = mix(color, fogColor, clamp01(fogAmount));
 
-    // Seamless blend to sky right before far render edge
-    float borderFade = smoothstep(0.74, 0.99, distRatio);
-    fogAmount = clamp01(max(fogAmount, borderFade));
-
-    vec3 fogColor = evalSkyGradient(viewDir, atmo);
-    return mix(color, fogColor, fogAmount);
+    float borderFade = smoothstep(0.74, 0.99, distRatio) * airFogExposure.y;
+    return mix(color, skyColor, borderFade);
 }
 
-// Shared underwater fog color used identically by deferred sky/unloaded chunks and medium fog
+// Base underwater tint, also used to tint the water surface from outside.
 vec3 evalUnderwaterFogColor(vec3 viewDir, AtmosphereState atmo) {
     vec3 lightRef = atmo.ambientSkyColor * 0.42 + atmo.directLightColor * 0.055;
     vec3 baseUw = lightRef * vec3(0.16, 0.52, 0.72) + vec3(0.002, 0.006, 0.012);
     float vertShade = 1.0 + 0.32 * max(viewDir.y, 0.0) - 0.36 * max(-viewDir.y, 0.0);
     return baseUw * vertShade;
+}
+
+// Shared chromaticity for surface transmission and rain. Brightness comes
+// from local light, including the block-light grid and held lights.
+vec3 waterMediumTint(AtmosphereState atmo) {
+    vec3 medium = evalUnderwaterFogColor(vec3(0.0), atmo);
+    return medium / max(luminance(medium), 1e-4);
+}
+
+vec3 rainWaterTint(AtmosphereState atmo) {
+    return mix(vec3(1.0), waterMediumTint(atmo), 0.42);
+}
+
+float underwaterSkyVisibility(int skyBrightness) {
+    return smoothstep(0.0, 0.65, float(skyBrightness) / 240.0);
+}
+
+vec3 evalLitUnderwaterFogColor(vec3 viewDir, AtmosphereState atmo, ivec2 eyeLight, float nightVision) {
+    float skyVisibility = max(underwaterSkyVisibility(eyeLight.y), nightVision);
+    float blockLight = float(eyeLight.x) / 240.0;
+    vec3 blockScatter = vec3(0.055, 0.045, 0.032) * (blockLight * blockLight);
+    return evalUnderwaterFogColor(viewDir, atmo) * skyVisibility + blockScatter;
 }
 
 // Unified medium / blindness fog shared across deferred, water, and forward passes
@@ -426,7 +586,10 @@ vec3 applyOverworldMediumAndFog(
     float farPlane,
     AtmosphereState atmo,
     float cameraY,
+    vec2 airFogExposure,
     int eyeInWater,
+    ivec2 eyeLight,
+    float nightVision,
     float blindness,
     float darknessFactor
 ) {
@@ -434,17 +597,18 @@ vec3 applyOverworldMediumAndFog(
         float waterFog = 1.0 - exp(-viewDist * 0.080);
         float borderFade = smoothstep(0.70, 0.96, viewDist / max(farPlane, 32.0));
         waterFog = clamp01(max(waterFog, borderFade));
-        vec3 uwFogColor = evalUnderwaterFogColor(viewDir, atmo);
+        vec3 uwFogColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeLight, nightVision);
         color = mix(color, uwFogColor, waterFog);
     } else if (eyeInWater == 2) {
         color = mix(color, vec3(1.10, 0.28, 0.04), clamp01(1.0 - exp(-viewDist * 0.45)));
     } else if (eyeInWater == 3) {
         color = mix(color, vec3(0.65, 0.78, 0.90), clamp01(1.0 - exp(-viewDist * 0.35)));
     } else {
-        color = applyOverworldFog(color, viewDir, feetPos, viewDist, farPlane, atmo, cameraY);
+        color = applyOverworldFog(color, viewDir, feetPos, viewDist, farPlane, atmo, cameraY, airFogExposure);
     }
 
     float blind = clamp01(max(blindness, darknessFactor));
+    if (blind == 0.0) return color;
     return color * mix(1.0, exp(-viewDist * 0.18), blind);
 }
 

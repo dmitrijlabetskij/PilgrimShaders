@@ -34,21 +34,22 @@ vec3 calcWaterNormal(
     const mat2 m3 = mat2(1.50,  1.00, -1.00, 1.50); // +33.7 deg, period 32
 
     vec2 p1 = m1 * worldPosMod64.xz + vec2(0.28, 0.16) * timeSec;
-    vec3 w1 = valueNoise2DGradAniso(p1, ivec2(15, 15), ivec2(11, 29));
+    vec3 w1 = valueNoise2DGradAniso(p1, ivec2(15, 15), ivec2(11, 29), 0);
 
     vec2 p2 = m2 * worldPosMod64.xz + vec2(-0.34, 0.24) * timeSec;
-    vec3 w2 = valueNoise2DGradAniso(p2, ivec2(31, 31), ivec2(73, 137));
+    vec3 w2 = valueNoise2DGradAniso(p2, ivec2(31, 31), ivec2(73, 137), 16);
 
-    vec2 p3 = m3 * worldPosMod64.xz + vec2(0.46, -0.38) * timeSec;
-    vec3 w3 = valueNoise2DGradAniso(p3, ivec2(31, 31), ivec2(191, 59));
-
-    // Distance-attenuated fine ripples avoid horizon shimmer while preserving silky liquid swells
-    float detailFade = 1.0 / (1.0 + viewDist * 0.036);
+    vec2 g3 = vec2(0.0);
+    if (viewDist < 128.0) {
+        vec2 p3 = m3 * worldPosMod64.xz + vec2(0.46, -0.38) * timeSec;
+        vec3 w3 = valueNoise2DGradAniso(p3, ivec2(31), ivec2(191, 59), 48);
+        float fade = (1.0 - smoothstep(80.0, 128.0, viewDist)) / (1.0 + viewDist * 0.036);
+        g3 = vec2(dot(m3[0], w3.yz), dot(m3[1], w3.yz)) * fade;
+    }
     float rainBoost = 1.0 + 0.55 * rainStrength;
 
     vec2 g1 = vec2(dot(m1[0], w1.yz), dot(m1[1], w1.yz));
     vec2 g2 = vec2(dot(m2[0], w2.yz), dot(m2[1], w2.yz));
-    vec2 g3 = vec2(dot(m3[0], w3.yz), dot(m3[1], w3.yz)) * detailFade;
     vec2 totalGrad = (g1 * 0.12 + g2 * 0.055 + g3 * 0.022) * (rainBoost * flatWeight);
 
     return normalize(vec3(-totalGrad.x, baseNormal.y, -totalGrad.y));
@@ -70,7 +71,8 @@ vec4 shadeOverworldWater(
     float handLightLevel,
     float nightVision,
     AtmosphereState atmo,
-    float timeSec
+    float timeSec,
+    CelestialProjection celestialProjection
 ) {
     vec3 N = calcWaterNormal(worldPosMod64, baseNormal, viewDist, timeSec, atmo.rainStrength);
     if (eyeInWater) {
@@ -87,19 +89,18 @@ vec4 shadeOverworldWater(
     depthAlpha = clamp(depthAlpha, eyeInWater ? 0.02 : 0.05, 0.94);
 
     // Physical water fill driven by active light intensity & tint (day/sunset/night/shadow/torch)
-    float skyVis = skyLight * sqrt(max(skyLight, 0.0));
-    float skyLightMask = smoothstep(SKYLIGHT_CUTOFF, 0.28, skyLight);
+    float skyVis = diffuseSkylightVisibility(skyLight);
+    float skyLightMask = directSkylightVisibility(skyLight);
     float shadow = mix(1.0, shadowFactor, atmo.shadowFade) * skyLightMask;
     float NdotL = clamp01(dot(N, atmo.shadowLightDir));
 
     vec3 directWater  = atmo.directLightColor * ((0.18 + 0.82 * NdotL) * shadow);
     vec3 ambientWater = mix(atmo.ambientGroundColor, atmo.ambientSkyColor, 0.72) * (skyVis * 1.35);
-    vec3 torchWater   = evalBlockLight(blockLight) + evalDynamicHandlight(feetPos, N, handLightLevel);
-    vec3 caveFloor    = vec3(0.010, 0.015, 0.020) * (1.0 + nightVision * 12.0);
+    vec3 torchWater   = evalBlockLight(blockLight, feetPos) + evalDynamicHandlight(feetPos, N, handLightLevel);
     if (nightVision > 0.01) {
-        ambientWater += vec3(0.18, 0.22, 0.24) * nightVision;
+        ambientWater += vec3(0.31, 0.415, 0.50) * nightVision;
     }
-    vec3 waterIrradiance = directWater + ambientWater + torchWater + caveFloor;
+    vec3 waterIrradiance = directWater + ambientWater + torchWater;
 
     // Keep the biome tint, with more neutral shallows and a light blue cast at depth.
     vec3 waterTint = mix(baseWaterLinear, vec3(luminance(baseWaterLinear)), 0.32);
@@ -111,8 +112,7 @@ vec4 shadeOverworldWater(
     // Match the underwater fog chromaticity while retaining local light intensity.
     vec3 mediumTint = vec3(1.0);
     if (!eyeInWater) {
-        vec3 mediumColor = evalUnderwaterFogColor(viewDir, atmo);
-        mediumTint = mediumColor / max(luminance(mediumColor), 1e-4);
+        mediumTint = waterMediumTint(atmo);
         waterFill = luminance(waterFill) * mediumTint;
     }
 
@@ -126,28 +126,34 @@ vec4 shadeOverworldWater(
         vec3 reflDir = reflect(viewDir, N);
         if (reflDir.y < 0.0) {
             reflDir.y = -reflDir.y * 0.35 + 0.01;
+            reflDir = normalize(reflDir);
         }
-        reflColor = evalWaterReflectionSky(reflDir, cameraPos, atmo, timeSec) * skyVis;
+        celestialProjection.forward = reflect(celestialProjection.forward, N);
+        reflColor = evalWaterReflectionSky(reflDir, cameraPos, atmo, timeSec, celestialProjection) * skyVis;
         // Soften the blue sky cast while keeping cloud and sun highlights.
         vec3 reflectionTint = mix(vec3(1.0), mediumTint, 0.40);
         reflColor = mix(reflColor, luminance(reflColor) * reflectionTint, 0.72);
     }
 
-    // 2-lobe analytical sun/moon specular highlight (squarings avoid pow())
-    vec3 H = safeNormalize(atmo.shadowLightDir + V, vec3(0.0));
-    float NdotH = clamp01(dot(N, H));
-    float h2 = NdotH * NdotH;
-    float h4 = h2 * h2;
-    float h8 = h4 * h4;
-    float h16 = h8 * h8;
-    float h32 = h16 * h16;
-    float h64 = h32 * h32;
-    float h512 = h64 * h64;
-    h512 = h512 * h512;
-    h512 = h512 * h512;
+    float detail = GLOSS_WATER * weatherSunDetail(atmo.rainStrength);
+    vec3 sunSparkle = vec3(0.0);
+    if (detail > 0.0) {
+        // 2-lobe analytical sun/moon specular highlight (squarings avoid pow())
+        vec3 H = safeNormalize(atmo.shadowLightDir + V, vec3(0.0));
+        float NdotH = clamp01(dot(N, H));
+        float h2 = NdotH * NdotH;
+        float h4 = h2 * h2;
+        float h8 = h4 * h4;
+        float h16 = h8 * h8;
+        float h32 = h16 * h16;
+        float h64 = h32 * h32;
+        float h512 = h64 * h64;
+        h512 = h512 * h512;
+        h512 = h512 * h512;
 
-    float specStrength = shadow * (1.0 - 0.88 * atmo.rainStrength) * (eyeInWater ? 0.35 : 1.0);
-    vec3 sunSparkle = atmo.directLightColor * ((h64 * 0.12 + h512 * 3.0) * specStrength);
+        float specStrength = shadow * (1.0 - 0.88 * atmo.rainStrength) * (eyeInWater ? 0.35 : 1.0);
+        sunSparkle = atmo.directLightColor * ((h64 * 0.12 + h512 * 3.0) * specStrength * detail);
+    }
 
     // Energy-conserving OpenGL SRC_ALPHA / ONE_MINUS_SRC_ALPHA blend compensation
     float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - fresnel), 0.05, 0.98);

@@ -1,0 +1,30 @@
+// Java 1.21.1 shares the four splash sprites between rain, water and fishing.
+// Identify their opaque palette before vertex tint, independent of atlas layout.
+bool isSplashTexel(vec4 tex) {
+    ivec4 c = ivec4(round(tex * 255.0));
+    return c.ba == ivec2(204, 255) && (c.rg == ivec2(71, 106)
+        || c.rg == ivec2(24, 72) || c.rg == ivec2(0, 54));
+}
+
+// Each occupied sprite texel becomes a bead. The two upper beads lean
+// outwards, while the darker impact at the base spreads along the surface.
+vec4 splashBead(vec2 atlasPos, float footprint, float red) {
+    vec2 p = fract(atlasPos) - 0.5;
+    bool base = red < 0.04;
+    float side = red > 0.20 ? -1.0 : 1.0;
+    if (base) {
+        p.y *= 1.85;
+    } else {
+        p.x += side * p.y * 0.36;
+        p.y *= 0.83;
+    }
+    float radius = base ? 0.45 : (side < 0.0 ? 0.33 : 0.28);
+    float edge = clamp(0.55 * footprint, 0.035, 0.35);
+    float d = length(p);
+    float coverage = 1.0 - smoothstep(radius - edge, radius + edge, d);
+    float rim = clamp01(d / radius);
+    vec2 spot = p / radius + vec2(0.30, 0.36);
+    float glint = 1.0 - smoothstep(0.04, 0.38, dot(spot, spot));
+    float opacity = (0.28 + 0.22 * rim + 0.32 * glint) * coverage;
+    return vec4(vec3(0.75 + 0.14 * rim + 0.11 * glint), opacity);
+}
