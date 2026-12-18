@@ -20,19 +20,21 @@
 
 ## 📸 Скриншоты
 
-> Добавьте готовые скриншоты в папку `docs/screenshots/` с указанными ниже именами (или замените пути).
-
-| Дневной пейзаж и тени | Объёмные облака |
+| Дневной пейзаж, вода и облака | Полёт сквозь объёмные облака |
 | :---: | :---: |
-| ![Дневной пейзаж](docs/screenshots/day-landscape.png) | ![Объёмные облака](docs/screenshots/volumetric-clouds.png) |
+| ![Дневной пейзаж, вода и облака](docs/screenshots/day.png) | ![Полёт сквозь объёмные облака](docs/screenshots/clouds.png) |
 
-| Ледниковый 3D-лёд | Ночь и цветное освещение |
+| Ледяные пики | Звёздная ночь и свет лавы |
 | :---: | :---: |
-| ![Ледниковый лёд](docs/screenshots/glacial-ice.png) | ![Ночь и цветное освещение](docs/screenshots/night-colored-lights.png) |
+| ![Ледяные пики](docs/screenshots/ice.png) | ![Звёздная ночь и свет лавы](docs/screenshots/night.png) |
 
-| Руды, аметист и рельеф | Вода и осадки |
+| Аметистовая жеода и глубина кристаллов | Дождь, грозовые облака и рябь воды |
 | :---: | :---: |
-| ![Руды и аметист](docs/screenshots/ores-and-amethyst.png) | ![Вода и осадки](docs/screenshots/water-and-weather.png) |
+| ![Аметистовая жеода и глубина кристаллов](docs/screenshots/amethyst.png) | ![Дождь, грозовые облака и рябь воды](docs/screenshots/rain.png) |
+
+| Руды в темноте пещеры | Блеск руд при свете в пещере |
+| :---: | :---: |
+| ![Руды в темноте пещеры](docs/screenshots/ores_dark.png) | ![Блеск руд при свете в пещере](docs/screenshots/ores_light.png) |
 
 ---
 
