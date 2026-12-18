@@ -117,9 +117,10 @@ vec4 shadeOverworldWater(
         waterFill = luminance(waterFill) * mediumTint;
     }
 
-    // Physical Fresnel sky/cloud/sun/moon reflection
+    // Physical Fresnel sky/cloud/sun/moon reflection (only on water open to the sky)
+    float openSkyWater = smoothstep(0.935, 0.995, skyLight);
     vec3 reflColor;
-    if (skyVis == 0.0) {
+    if (skyVis == 0.0 || (!eyeInWater && openSkyWater <= 0.001)) {
         reflColor = vec3(0.0);
     } else if (eyeInWater) {
         reflColor = (atmo.ambientSkyColor * skyVis + atmo.directLightColor * (0.20 * shadow)) * vec3(0.16, 0.38, 0.52);
@@ -138,7 +139,7 @@ vec4 shadeOverworldWater(
 
     float detail = GLOSS_WATER * weatherSunDetail(atmo.rainStrength);
     vec3 sunSparkle = vec3(0.0);
-    if (detail > 0.0) {
+    if (detail > 0.0 && (eyeInWater || openSkyWater > 0.001)) {
         // 2-lobe analytical sun/moon specular highlight (squarings avoid pow())
         vec3 H = safeNormalize(atmo.shadowLightDir + V, vec3(0.0));
         float NdotH = clamp01(dot(N, H));
@@ -152,13 +153,14 @@ vec4 shadeOverworldWater(
         h512 = h512 * h512;
         h512 = h512 * h512;
 
-        float specStrength = shadow * (1.0 - 0.88 * atmo.rainStrength) * (eyeInWater ? 0.35 : 1.0);
+        float specStrength = shadow * (1.0 - 0.88 * atmo.rainStrength) * (eyeInWater ? 0.35 : openSkyWater);
         sunSparkle = atmo.directLightColor * ((h64 * 0.12 + h512 * 3.0) * specStrength * detail);
     }
 
     // Energy-conserving OpenGL SRC_ALPHA / ONE_MINUS_SRC_ALPHA blend compensation
-    float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - fresnel), 0.05, 0.98);
-    vec3 outRgb = ((1.0 - fresnel) * depthAlpha * waterFill + fresnel * reflColor + sunSparkle) / effectiveAlpha;
+    float reflFresnel = eyeInWater ? fresnel : (fresnel * openSkyWater);
+    float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - reflFresnel), 0.05, 0.98);
+    vec3 outRgb = ((1.0 - reflFresnel) * depthAlpha * waterFill + reflFresnel * reflColor + sunSparkle) / effectiveAlpha;
     return vec4(max(outRgb, vec3(0.0)), effectiveAlpha);
 }
 

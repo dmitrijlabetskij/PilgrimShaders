@@ -318,6 +318,92 @@ vec3 resolveSunRays(vec2 uv, float rayLen) {
                  + textureLod(colortex6, uv - e, 0.0).rgb);
 }
 #endif
+#ifdef FXAA
+float fxaaLuma(vec3 c) {
+    float l = max(luminance(c), 0.0);
+    return sqrt(l / (1.0 + l));
+}
+
+// Perceptual-luma FXAA 3.11 tuned to calm foliage/edge shimmer without blurring 16x16 textures.
+vec3 sampleFxaa(vec2 uv, vec2 invRes) {
+    vec3 rgbM = textureLod(colortex0, uv, 0.0).rgb;
+    float lumaM = fxaaLuma(rgbM);
+    float lumaN = fxaaLuma(textureLod(colortex0, uv + vec2(0.0, invRes.y), 0.0).rgb);
+    float lumaS = fxaaLuma(textureLod(colortex0, uv - vec2(0.0, invRes.y), 0.0).rgb);
+    float lumaE = fxaaLuma(textureLod(colortex0, uv + vec2(invRes.x, 0.0), 0.0).rgb);
+    float lumaW = fxaaLuma(textureLod(colortex0, uv - vec2(invRes.x, 0.0), 0.0).rgb);
+
+    float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
+    float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < max(0.0312, lumaMax * 0.125)) {
+        return rgbM;
+    }
+
+    float lumaNW = fxaaLuma(textureLod(colortex0, uv + vec2(-invRes.x, invRes.y), 0.0).rgb);
+    float lumaNE = fxaaLuma(textureLod(colortex0, uv + vec2(invRes.x, invRes.y), 0.0).rgb);
+    float lumaSW = fxaaLuma(textureLod(colortex0, uv + vec2(-invRes.x, -invRes.y), 0.0).rgb);
+    float lumaSE = fxaaLuma(textureLod(colortex0, uv + vec2(invRes.x, -invRes.y), 0.0).rgb);
+
+    float lumaNS = lumaN + lumaS;
+    float lumaEW = lumaE + lumaW;
+    float edgeH = abs(lumaNW + lumaNE - 2.0 * lumaN) + 2.0 * abs(lumaEW - 2.0 * lumaM) + abs(lumaSW + lumaSE - 2.0 * lumaS);
+    float edgeV = abs(lumaNW + lumaSW - 2.0 * lumaW) + 2.0 * abs(lumaNS - 2.0 * lumaM) + abs(lumaNE + lumaSE - 2.0 * lumaE);
+    bool isHorizontal = edgeH >= edgeV;
+
+    float luma1 = isHorizontal ? lumaS : lumaW;
+    float luma2 = isHorizontal ? lumaN : lumaE;
+    float grad1 = abs(luma1 - lumaM);
+    float grad2 = abs(luma2 - lumaM);
+    bool is1Steeper = grad1 >= grad2;
+    float gradScaled = 0.25 * max(grad1, grad2);
+
+    float stepLength = isHorizontal ? invRes.y : invRes.x;
+    float lumaLocalAvg = is1Steeper ? 0.5 * (luma1 + lumaM) : 0.5 * (luma2 + lumaM);
+    if (is1Steeper) stepLength = -stepLength;
+
+    vec2 normalStep = isHorizontal ? vec2(0.0, stepLength) : vec2(stepLength, 0.0);
+    vec2 tangentStep = isHorizontal ? vec2(invRes.x, 0.0) : vec2(0.0, invRes.y);
+    vec2 edgeUV = uv + 0.5 * normalStep;
+
+    vec2 uv1 = edgeUV - tangentStep;
+    vec2 uv2 = edgeUV + tangentStep;
+    float lumaEnd1 = fxaaLuma(textureLod(colortex0, uv1, 0.0).rgb) - lumaLocalAvg;
+    float lumaEnd2 = fxaaLuma(textureLod(colortex0, uv2, 0.0).rgb) - lumaLocalAvg;
+    bool reached1 = abs(lumaEnd1) >= gradScaled;
+    bool reached2 = abs(lumaEnd2) >= gradScaled;
+
+    const float STEP_SIZES[6] = float[6](1.0, 1.5, 2.0, 2.0, 4.0, 8.0);
+    for (int i = 1; i < 6 && !(reached1 && reached2); ++i) {
+        if (!reached1) {
+            uv1 -= tangentStep * STEP_SIZES[i];
+            lumaEnd1 = fxaaLuma(textureLod(colortex0, uv1, 0.0).rgb) - lumaLocalAvg;
+            reached1 = abs(lumaEnd1) >= gradScaled;
+        }
+        if (!reached2) {
+            uv2 += tangentStep * STEP_SIZES[i];
+            lumaEnd2 = fxaaLuma(textureLod(colortex0, uv2, 0.0).rgb) - lumaLocalAvg;
+            reached2 = abs(lumaEnd2) >= gradScaled;
+        }
+    }
+
+    float dist1 = isHorizontal ? (uv.x - uv1.x) : (uv.y - uv1.y);
+    float dist2 = isHorizontal ? (uv2.x - uv.x) : (uv2.y - uv.y);
+    bool isDir1 = dist1 < dist2;
+    float distMin = min(dist1, dist2);
+    float spanLength = max(dist1 + dist2, 1e-6);
+    bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != ((lumaM - lumaLocalAvg) < 0.0);
+    float edgeOffset = goodSpan ? (0.5 - distMin / spanLength) : 0.0;
+
+    float lumaAvg = (2.0 * (lumaNS + lumaEW) + (lumaNW + lumaNE + lumaSW + lumaSE)) * (1.0 / 12.0);
+    float subpix = clamp01(abs(lumaAvg - lumaM) / lumaRange);
+    float subpixSmooth = (-2.0 * subpix + 3.0) * subpix * subpix;
+    float subpixOffset = subpixSmooth * subpixSmooth * 0.55;
+
+    return textureLod(colortex0, uv + normalStep * max(edgeOffset, subpixOffset), 0.0).rgb;
+}
+#endif
+
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -327,11 +413,16 @@ void main() {
         return;
     }
     ivec2 texel = ivec2(gl_FragCoord.xy);
+    vec2 invRes = 1.0 / vec2(textureSize(colortex0, 0));
+    vec2 uv = gl_FragCoord.xy * invRes;
+#ifdef FXAA
+    vec3 hdrColor = sampleFxaa(uv, invRes);
+#else
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
+#endif
 #ifdef RESOLVE_RAYS
     if (isEyeInWater != 0 || vAirRaysActive != 0) {
         float rayLen = length(vWorldRay);
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(colortex0, 0));
         vec3 rays = resolveSunRays(uv, rayLen);
         // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
         if (any(greaterThan(rays, vec3(0.0)))) {

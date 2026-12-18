@@ -25,12 +25,15 @@ const bool shadowtex0HardwareFiltering = true;
 #define WAVE_ANIMATION
 #define DYNAMIC_HANDLIGHT
 #define GOD_RAYS
+#define FXAA
 
 // --- Color & Atmosphere ---
 #define TONEMAP_MODE 0            // [0 1]  0 = AgX (Filmic), 1 = ACES (Vibrant)
 #define EXPOSURE 1.00             // [0.75 0.90 1.00 1.15 1.30 1.45]
 #define SATURATION 1.12           // [0.85 0.95 1.05 1.12 1.20 1.30]
 #define CONTRAST 1.08             // [0.90 1.00 1.08 1.14 1.22]
+#define LIGHT_WARMTH 0.00         // [-1.00 -0.75 -0.50 -0.25 0.00 0.25 0.50 0.75 1.00]
+#define AMBIENT_LIGHT 1.00        // [0.25 0.50 0.75 1.00 1.25 1.50 1.75 2.00]
 #define FOG_DENSITY 0.85          // [0.00 0.45 0.70 0.85 1.20 1.60]
 
 // --- Material Classification IDs (Packed in 3 bits: 0..7) ---

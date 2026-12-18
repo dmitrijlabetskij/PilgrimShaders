@@ -44,6 +44,9 @@ option.ICE_THICKNESS.comment=Tracks ice layers within 10 blocks and hides water 
 option.GLASS_THICKNESS=Glass Thickness
 option.GLASS_THICKNESS.comment=Reduces transmission through thick stained or tinted glass walls within 10 blocks. Does not affect panes.
 
+option.FXAA=Anti-Aliasing (FXAA)
+option.FXAA.comment=Fast edge and subpixel anti-aliasing with no extra buffers or ghosting.
+
 option.TONEMAP_MODE=Tonemapping Curve
 option.TONEMAP_MODE.0=AgX (Filmic)
 option.TONEMAP_MODE.1=ACES (Vibrant)
@@ -51,6 +54,10 @@ option.TONEMAP_MODE.1=ACES (Vibrant)
 option.EXPOSURE=Exposure
 option.SATURATION=Saturation
 option.CONTRAST=Contrast
+option.LIGHT_WARMTH=Lighting Warmth & Mood
+option.LIGHT_WARMTH.comment=Shifts atmosphere from cold bleak tones (-1.0, horror) through natural (0.0) to warm vibrant sunlight (+1.0).
+option.AMBIENT_LIGHT=Shadow & Night Brightness
+option.AMBIENT_LIGHT.comment=Adjusts shadow, moonlight, and cave ambient from deep darkness (0.25, horror) through realistic (1.0) to bright (2.0).
 option.FOG_DENSITY=Atmospheric Fog Density
 
 screen.LIGHTS=Lighting

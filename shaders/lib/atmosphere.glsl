@@ -54,24 +54,29 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     atmo.rainStrength = clamp01(rainStrength);
 
     float sunY = atmo.sunDir.y;
+    float morningFactor = smoothstep(-0.15, 0.35, atmo.sunDir.x);
     atmo.dayFactor = smoothstep(-0.08, 0.22, sunY);
     atmo.nightFactor = 1.0 - smoothstep(-0.16, 0.06, sunY);
-    atmo.sunsetFactor = clamp01(1.0 - abs(sunY - 0.02) * 5.0) * smoothstep(-0.20, -0.02, sunY);
+    atmo.sunsetFactor = clamp01(1.0 - abs(sunY - 0.04) * 3.8) * smoothstep(-0.18, -0.02, sunY);
     atmo.shadowFade = smoothstep(0.015, 0.14, atmo.shadowLightDir.y) * (1.0 - 0.80 * atmo.rainStrength);
 
-    // Sky zenith palette: night -> golden hour -> noon
-    vec3 zenithNight  = vec3(0.008, 0.014, 0.042);
-    vec3 zenithSunset = vec3(0.055, 0.125, 0.400);
-    vec3 zenithDay    = vec3(0.048, 0.240, 0.800);
+    // Sky zenith palette: night -> dawn/dusk -> noon
+    vec3 zenithNight    = vec3(0.008, 0.014, 0.042);
+    vec3 zenithDawn     = vec3(0.068, 0.165, 0.440);
+    vec3 zenithDusk     = vec3(0.045, 0.095, 0.320);
+    vec3 zenithTwilight = mix(zenithDusk, zenithDawn, morningFactor);
+    vec3 zenithDay      = vec3(0.052, 0.255, 0.800);
     vec3 zenith = mix(zenithNight, zenithDay, atmo.dayFactor);
-    zenith = mix(zenith, zenithSunset, atmo.sunsetFactor * 0.82);
+    zenith = mix(zenith, zenithTwilight, atmo.sunsetFactor * 0.82);
 
     // Sky horizon palette
-    vec3 horizonNight  = vec3(0.020, 0.032, 0.080);
-    vec3 horizonSunset = vec3(1.180, 0.370, 0.105);
-    vec3 horizonDay    = vec3(0.330, 0.640, 0.950);
+    vec3 horizonNight    = vec3(0.020, 0.032, 0.080);
+    vec3 horizonDawn     = vec3(1.320, 0.560, 0.220);
+    vec3 horizonDusk     = vec3(0.960, 0.360, 0.145);
+    vec3 horizonTwilight = mix(horizonDusk, horizonDawn, morningFactor);
+    vec3 horizonDay      = vec3(0.360, 0.660, 0.940);
     vec3 horizon = mix(horizonNight, horizonDay, atmo.dayFactor);
-    horizon = mix(horizon, horizonSunset, atmo.sunsetFactor * 0.90);
+    horizon = mix(horizon, horizonTwilight, atmo.sunsetFactor * 0.90);
 
     // Moody slate blue during rain
     float overcastLuma = mix(0.025, 0.30, atmo.dayFactor);
@@ -81,15 +86,17 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     atmo.horizonColor = mix(horizon, rainHorizon, atmo.rainStrength * 0.85);
 
     // Mie forward-scattering tint around sun
-    vec3 mieDay    = vec3(1.00, 0.94, 0.84);
-    vec3 mieSunset = vec3(1.45, 0.56, 0.20);
-    atmo.mieColor  = mix(mieDay, mieSunset, atmo.sunsetFactor) * (1.0 - 0.80 * atmo.rainStrength);
+    vec3 mieDay      = vec3(1.00, 0.95, 0.86);
+    vec3 mieTwilight = mix(vec3(1.18, 0.48, 0.18), vec3(1.52, 0.68, 0.26), morningFactor);
+    atmo.mieColor    = mix(mieDay, mieTwilight, atmo.sunsetFactor) * (1.0 - 0.80 * atmo.rainStrength);
 
-    // Direct sun/moon light color (daylight stays crisp; night moonlight is soft and moody)
-    vec3 sunLightNoon   = vec3(1.65, 1.58, 1.46);
-    vec3 sunLightSunset = vec3(1.65, 1.19, 0.82);
-    vec3 moonLight      = vec3(0.054, 0.062, 0.076);
-    vec3 sunDirect = mix(sunLightSunset, sunLightNoon, smoothstep(0.0, 0.32, max(sunY, 0.0)));
+    // Direct sun/moon light color (radiant orange dawn, neutral-warm noon, calmer amber dusk)
+    vec3 sunLightNoon = vec3(2.05, 1.93, 1.74);
+    vec3 sunLightDawn = vec3(2.12, 1.36, 0.72);
+    vec3 sunLightDusk = vec3(1.68, 1.04, 0.58);
+    vec3 sunLightLow  = mix(sunLightDusk, sunLightDawn, morningFactor);
+    vec3 moonLight    = vec3(0.054, 0.062, 0.076) * float(AMBIENT_LIGHT);
+    vec3 sunDirect = mix(sunLightLow, sunLightNoon, smoothstep(0.0, 0.42, max(sunY, 0.0)));
     vec3 direct = mix(moonLight, sunDirect, smoothstep(-0.04, 0.08, sunY));
     // Fade direct intensity softly during dawn/dusk shadow-flip transition
     float lightSwitchFade = smoothstep(0.01, 0.12, atmo.shadowLightDir.y);
@@ -98,9 +105,25 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     // Hemisphere sky ambient (soft fill at night so moon shadows aren't overly harsh)
     vec3 nightFloor = mix(vec3(0.006, 0.009, 0.016), vec3(0.010, 0.014, 0.022), atmo.dayFactor);
     vec3 skyIrradiance = mix(atmo.zenithColor, atmo.horizonColor, 0.45);
-    skyIrradiance = mix(vec3(luminance(skyIrradiance)), skyIrradiance, 0.60);
-    atmo.ambientSkyColor = skyIrradiance * mix(0.42, 0.34, atmo.dayFactor) + nightFloor;
-    atmo.ambientGroundColor = atmo.ambientSkyColor * mix(0.56, 0.36, atmo.dayFactor);
+    skyIrradiance = mix(vec3(luminance(skyIrradiance)), skyIrradiance, mix(0.60, 0.48, atmo.dayFactor));
+    float ambScale = float(AMBIENT_LIGHT);
+    atmo.ambientSkyColor = (skyIrradiance * mix(0.42, 0.34, atmo.dayFactor) + nightFloor) * ambScale;
+    atmo.ambientGroundColor = atmo.ambientSkyColor * mix(0.56, 0.44, atmo.dayFactor) * mix(1.0, 1.15, clamp01(ambScale - 1.0));
+
+    float warmth = float(LIGHT_WARMTH);
+    if (warmth > 0.0) {
+        atmo.directLightColor *= mix(vec3(1.0), vec3(1.16, 1.04, 0.84), warmth);
+        atmo.horizonColor = mix(atmo.horizonColor, atmo.horizonColor * vec3(1.14, 1.03, 0.92) + vec3(0.08, 0.04, 0.02) * atmo.dayFactor, warmth * 0.65);
+        atmo.zenithColor = mix(atmo.zenithColor, atmo.zenithColor * vec3(1.02, 1.06, 1.12), warmth * 0.50);
+    } else if (warmth < 0.0) {
+        float cold = -warmth;
+        vec3 coldTint = mix(vec3(1.0), vec3(0.84, 0.93, 1.08), cold);
+        atmo.directLightColor = mix(atmo.directLightColor, vec3(luminance(atmo.directLightColor)), cold * 0.45) * coldTint;
+        atmo.horizonColor = mix(atmo.horizonColor, vec3(luminance(atmo.horizonColor)), cold * 0.55) * coldTint;
+        atmo.zenithColor = mix(atmo.zenithColor, vec3(luminance(atmo.zenithColor)), cold * 0.55) * coldTint;
+        atmo.ambientSkyColor = mix(atmo.ambientSkyColor, vec3(luminance(atmo.ambientSkyColor)), cold * 0.40) * coldTint;
+        atmo.ambientGroundColor = mix(atmo.ambientGroundColor, vec3(luminance(atmo.ambientGroundColor)), cold * 0.40) * coldTint;
+    }
 
     return atmo;
 }
@@ -539,19 +562,36 @@ vec3 applyOverworldFog(
 
     float distRatio = viewDist / max(farPlane, 32.0);
     if (airFogExposure.x == 0.0 && distRatio <= 0.74) return color;
-    float worldY = feetPos.y + cameraY;
-    float heightMist = exp(-max(worldY - 62.0, 0.0) * 0.032)
-                     * (0.28 + 0.55 * atmo.rainStrength) * airFogExposure.y;
-    float fogAmount = 1.0 - exp(-viewDist * (0.00065 + 0.0028 * atmo.rainStrength) * density);
-    fogAmount += (1.0 - exp(-viewDist * 0.0028 * heightMist * density)) * 0.14;
-    fogAmount *= airFogExposure.x * mix(0.35, 1.0, airFogExposure.y);
+    float fogStart = mix(28.0, 10.0, atmo.rainStrength);
+    float fogDist = max(viewDist - fogStart, 0.0);
+    float distCoeff = (0.0010 + 0.0009 * atmo.nightFactor + 0.0007 * atmo.sunsetFactor + 0.0036 * atmo.rainStrength) * density;
+    float distFog = 1.0 - exp(-fogDist * distCoeff);
 
-    float horizonBlend = smoothstep(0.20, 0.80, distRatio) * airFogExposure.y;
+    float worldY = feetPos.y + cameraY;
+    float heightFactor = exp(-max(worldY - 62.0, 0.0) * 0.072);
+    float mistStrength = (0.50 + 0.28 * atmo.nightFactor + 0.24 * atmo.sunsetFactor + 0.45 * atmo.rainStrength) * airFogExposure.y;
+    float mistDist = max(viewDist - mix(34.0, 12.0, atmo.rainStrength), 0.0);
+    float heightFog = (1.0 - exp(-mistDist * 0.0078 * heightFactor * mistStrength * density))
+                    * (0.58 + 0.16 * atmo.nightFactor);
+    float fogAmount = (1.0 - (1.0 - distFog) * (1.0 - heightFog))
+                    * smoothstep(fogStart, fogStart + 24.0, viewDist);
+
+    float caveMask = smoothstep(0.0, 0.12, airFogExposure.x);
+    float airScatter = max(
+        airFogExposure.x,
+        mix(smoothstep(36.0, 110.0, viewDist) * 0.45,
+            smoothstep(10.0, 44.0, viewDist) * 0.90,
+            caveMask) * airFogExposure.y
+    );
+    fogAmount *= airScatter * mix(0.35, 1.0, airFogExposure.y);
+
+    vec3 nearFogColor = mix(atmo.ambientSkyColor, atmo.horizonColor, 0.62);
+    float horizonBlend = smoothstep(0.15, 0.72, distRatio) * airFogExposure.y;
     if (horizonBlend == 0.0) {
-        return mix(color, atmo.ambientSkyColor, clamp01(fogAmount));
+        return mix(color, nearFogColor, clamp01(fogAmount));
     }
     vec3 skyColor = evalSkyGradient(viewDir, atmo);
-    vec3 fogColor = mix(atmo.ambientSkyColor, skyColor, horizonBlend);
+    vec3 fogColor = mix(nearFogColor, skyColor, horizonBlend);
     color = mix(color, fogColor, clamp01(fogAmount));
 
     float borderFade = smoothstep(0.74, 0.99, distRatio) * airFogExposure.y;

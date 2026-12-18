@@ -143,6 +143,9 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
     vec3 skyBounce = mix(atmo.ambientGroundColor, atmo.ambientSkyColor, hemi);
     float sunBounce = 0.85 + 0.15 * clamp(dot(N, vec3(-L.x, 0.4, -L.z)), -1.0, 1.0);
     vec3 ambient = skyBounce * (skyVis * sunBounce);
+    if (AMBIENT_LIGHT > 1.05) {
+        ambient += vec3(0.008, 0.010, 0.014) * ((float(AMBIENT_LIGHT) - 1.0) * (0.70 + 0.30 * hemi));
+    }
 
     if (inData.nightVision > 0.01) {
         vec3 visionFloor = vec3(0.234, 0.260, 0.338) * inData.nightVision;

@@ -44,6 +44,9 @@ option.ICE_THICKNESS.comment=Учитывает слои льда в преде�
 option.GLASS_THICKNESS=Толщина стекла
 option.GLASS_THICKNESS.comment=Снижает прозрачность толстых стен из окрашенного и тонированного стекла в пределах 10 блоков. Не влияет на стеклянные панели.
 
+option.FXAA=Сглаживание (FXAA)
+option.FXAA.comment=Быстрое сглаживание краёв и мерцающих пикселей без доп. буферов и шлейфов.
+
 option.TONEMAP_MODE=Кривая тонмаппинга
 option.TONEMAP_MODE.0=AgX (Естественный)
 option.TONEMAP_MODE.1=ACES (Насыщенный)
@@ -51,6 +54,10 @@ option.TONEMAP_MODE.1=ACES (Насыщенный)
 option.EXPOSURE=Экспозиция
 option.SATURATION=Насыщенность
 option.CONTRAST=Контраст
+option.LIGHT_WARMTH=Теплота и стиль цвета
+option.LIGHT_WARMTH.comment=От холодной мрачной палитры (-1.0, хоррор) через натуральную (0.0) до тёплой красочной (+1.0).
+option.AMBIENT_LIGHT=Яркость теней и ночи
+option.AMBIENT_LIGHT.comment=От глубокой тьмы (0.25, хоррор) через реалистичную (1.0) до светлых теней, ночи и пещер (2.0).
 option.FOG_DENSITY=Плотность тумана
 
 screen.LIGHTS=Освещение
