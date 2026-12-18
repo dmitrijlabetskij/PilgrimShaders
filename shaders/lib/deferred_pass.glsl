@@ -276,7 +276,7 @@ void main() {
     lin.skyLight = skyLight;
     lin.blockLight = blockLight;
     lin.matId = matId;
-    lin.handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
+    lin.handLightLevel = getHandLightLevel();
     lin.nightVision = nightVision;
 
 #if defined(DIMENSION_NETHER)

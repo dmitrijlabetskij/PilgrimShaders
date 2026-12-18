@@ -26,6 +26,11 @@ const bool shadowtex0HardwareFiltering = true;
 #define DYNAMIC_HANDLIGHT
 #define GOD_RAYS
 #define FXAA
+#define FXAA_NEAR_STRENGTH 0.30   // [0.00 0.15 0.30 0.45 0.60 0.75 1.00]
+#define FXAA_FAR_STRENGTH 0.75    // [0.25 0.45 0.60 0.75 0.90 1.00]
+#define FXAA_NEAR_DIST 10.0       // [0.0 4.0 8.0 10.0 12.0 16.0 24.0 32.0]
+#define FXAA_FAR_DIST 48.0        // [24.0 36.0 48.0 64.0 96.0 128.0]
+#define FXAA_CURVE 1.00           // [0.50 0.75 1.00 1.50 2.00 3.00]
 
 // --- Color & Atmosphere ---
 #define TONEMAP_MODE 0            // [0 1]  0 = AgX (Filmic), 1 = ACES (Vibrant)

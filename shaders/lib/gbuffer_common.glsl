@@ -49,6 +49,9 @@ flat out int vMatId;
 flat out int vNoMipmaps;
 out vec3 vFeetPos;
 #endif
+#ifdef GBUFFER_HAND
+out float vHandX;
+#endif
 
 void main() {
     vUv = (textureMatrix * vec4(vaUV0, 0.0, 1.0)).xy;
@@ -121,6 +124,9 @@ void main() {
 #ifdef GBUFFER_TERRAIN
     vFeetPos = feetPos;
 #endif
+#ifdef GBUFFER_HAND
+    vHandX = viewPos.x;
+#endif
 
     gl_Position = projectionMatrix * viewPos;
 }
@@ -131,6 +137,38 @@ uniform sampler2D gtexture;
 uniform float alphaTestRef;
 #ifdef GBUFFER_ENTITY
 uniform vec4 entityColor;
+#endif
+#ifdef GBUFFER_HAND
+uniform int heldItemId;
+uniform int heldItemId2;
+in float vHandX;
+
+bool isHeldItemEmissivePixel(int id, vec3 c) {
+    switch (id) {
+        case 11000:
+        case 11007:
+        case 11009:
+            return (c.r > 0.72 && c.r > c.b * 1.45 && c.g > 0.28)
+                || (c.r > 0.92 && c.g > 0.85 && c.b < 0.88);
+        case 11001:
+            return c.b > 0.60 && c.g > 0.56 && c.b > c.r * 1.30;
+        case 11002:
+            return c.b > 0.52 && c.r > 0.35 && (c.r + c.b) > c.g * 1.65;
+        case 11003:
+            return c.g > 0.62 && c.g > c.r * 1.15;
+        case 11004:
+            return c.r > 0.65 && c.r > max(c.g, c.b) * 1.65;
+        case 11005:
+            return luminance(c) > 0.72 && c.b > 0.68;
+        case 11008:
+            return c.g > 0.64 && c.r > 0.48 && c.g > c.b * 1.35;
+        case 11010:
+            return (c.b > 0.55 && c.r > 0.42 && (c.r + c.b) > c.g * 1.55)
+                || luminance(c) > 0.82;
+        default:
+            return false;
+    }
+}
 #endif
 
 in vec2 vUv;
@@ -373,6 +411,23 @@ void main() {
 
   #ifdef GBUFFER_EMISSIVE
     blockLight = 1.0;
+  #endif
+  #ifdef GBUFFER_HAND
+    int activeHeldId = 0;
+    if (heldItemId >= 11000 && heldItemId2 >= 11000) {
+        activeHeldId = (vHandX >= 0.0) ? heldItemId : heldItemId2;
+    } else if (heldItemId >= 11000 && vHandX >= -0.05) {
+        activeHeldId = heldItemId;
+    } else if (heldItemId2 >= 11000 && vHandX <= 0.05) {
+        activeHeldId = heldItemId2;
+    }
+    if (activeHeldId >= 11000 && isHeldItemEmissivePixel(activeHeldId, tex.rgb)) {
+        matId = MAT_EMISSIVE;
+        blockLight = 1.0;
+    } else if (activeHeldId == 11009) {
+        // Subtle partial warm illumination on the iron bucket holding molten lava.
+        blockLight = max(blockLight, 0.25);
+    }
   #endif
 
 #if defined(GBUFFER_TERRAIN)

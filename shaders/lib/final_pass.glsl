@@ -14,6 +14,10 @@
 #endif
 #endif
 
+#if defined(FXAA) && !defined(RAY_PASS)
+#define USE_FXAA
+#endif
+
 #if defined(VERTEX_SHADER)
 #ifdef RESOLVE_RAYS
 flat out int vAirRaysActive;
@@ -25,15 +29,17 @@ in vec3 vaPosition;
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS) || defined(USE_FXAA)
+uniform mat4 gbufferProjectionInverse;
+flat out vec2 vDepthCoeff;
+#endif
 #if defined(RAY_PASS) || defined(RESOLVE_RAYS)
 uniform mat4 gbufferModelViewInverse;
-uniform mat4 gbufferProjectionInverse;
 uniform vec3 sunPosition;
 uniform vec3 shadowLightPosition;
 uniform float rainStrength;
 
 out vec3 vWorldRay;
-flat out vec2 vDepthCoeff;
 #ifdef RAY_PASS
 uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
@@ -56,31 +62,29 @@ flat out float vRainStrength;
 
 void main() {
     vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
-#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
-#if defined(RAY_PASS)
-    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
-    vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
-    AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
-
-#endif
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS) || defined(USE_FXAA)
     vec2 ndcXY = clipPos.xy / clipPos.w;
+    vDepthCoeff = vec2(
+        2.0 * gbufferProjectionInverse[2][3],
+        gbufferProjectionInverse[3][3] - gbufferProjectionInverse[2][3]
+    );
+#endif
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
     vec3 viewRay = vec3(
         ndcXY.x * gbufferProjectionInverse[0][0],
         ndcXY.y * gbufferProjectionInverse[1][1],
         -1.0
     );
     vWorldRay = mat3(gbufferModelViewInverse) * viewRay;
-    vDepthCoeff = vec2(
-        2.0 * gbufferProjectionInverse[2][3],
-        gbufferProjectionInverse[3][3] - gbufferProjectionInverse[2][3]
-    );
-
-#ifdef CLOUD_IMMERSION
-    vCloudFog = cameraCloudFog(atmo);
-#endif
 #endif
 
 #if defined(RAY_PASS)
+    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
+    AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
+#ifdef CLOUD_IMMERSION
+    vCloudFog = cameraCloudFog(atmo);
+#endif
     vScreenUV = ndcXY * 0.5 + 0.5;
     vSunDir       = atmo.sunDir;
     vDirectColor  = atmo.directLightColor;
@@ -106,14 +110,16 @@ void main() {
 
 uniform sampler2D colortex0;
 uniform int isEyeInWater;
-#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS) || defined(USE_FXAA)
 uniform sampler2D depthtex0;
+flat in vec2 vDepthCoeff;
+#endif
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
 uniform vec3 cameraPosition;
 uniform float blindness;
 uniform float darknessFactor;
 
 in vec3 vWorldRay;
-flat in vec2 vDepthCoeff;
 
 
 float rayDistanceFromDepth(float depth, float rayLenWorld) {
@@ -318,15 +324,28 @@ vec3 resolveSunRays(vec2 uv, float rayLen) {
                  + textureLod(colortex6, uv - e, 0.0).rgb);
 }
 #endif
-#ifdef FXAA
+#ifdef USE_FXAA
 float fxaaLuma(vec3 c) {
     float l = max(luminance(c), 0.0);
     return sqrt(l / (1.0 + l));
 }
 
-// Perceptual-luma FXAA 3.11 tuned to calm foliage/edge shimmer without blurring 16x16 textures.
-vec3 sampleFxaa(vec2 uv, vec2 invRes) {
+// Distance-adaptive perceptual-luma FXAA 3.11: gentle up close, stronger at distance.
+vec3 sampleFxaa(vec2 uv, vec2 invRes, float depth) {
+    float linearZ = (depth >= 0.999999) ? float(FXAA_FAR_DIST) : (1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6));
+    float span = max(float(FXAA_FAR_DIST) - float(FXAA_NEAR_DIST), 1.0);
+    float t = clamp01((linearZ - float(FXAA_NEAR_DIST)) / span);
+    float smoothT = t * t * (3.0 - 2.0 * t);
+    float distFactor = pow(max(smoothT, 1e-5), float(FXAA_CURVE)) * step(1e-5, smoothT);
+    float strength = mix(float(FXAA_NEAR_STRENGTH), float(FXAA_FAR_STRENGTH), distFactor);
+
     vec3 rgbM = textureLod(colortex0, uv, 0.0).rgb;
+    if (strength <= 0.001) {
+        return rgbM;
+    }
+    float edgeThresh = mix(0.18, 0.063, strength);
+    float subpixCap = 0.80 * strength * strength;
+    float edgeScale = mix(0.35, 1.00, strength);
     float lumaM = fxaaLuma(rgbM);
     float lumaN = fxaaLuma(textureLod(colortex0, uv + vec2(0.0, invRes.y), 0.0).rgb);
     float lumaS = fxaaLuma(textureLod(colortex0, uv - vec2(0.0, invRes.y), 0.0).rgb);
@@ -336,7 +355,7 @@ vec3 sampleFxaa(vec2 uv, vec2 invRes) {
     float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
     float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
     float lumaRange = lumaMax - lumaMin;
-    if (lumaRange < max(0.0312, lumaMax * 0.125)) {
+    if (lumaRange < max(0.0312, lumaMax * edgeThresh)) {
         return rgbM;
     }
 
@@ -393,12 +412,12 @@ vec3 sampleFxaa(vec2 uv, vec2 invRes) {
     float distMin = min(dist1, dist2);
     float spanLength = max(dist1 + dist2, 1e-6);
     bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != ((lumaM - lumaLocalAvg) < 0.0);
-    float edgeOffset = goodSpan ? (0.5 - distMin / spanLength) : 0.0;
+    float edgeOffset = goodSpan ? (0.5 - distMin / spanLength) * edgeScale : 0.0;
 
     float lumaAvg = (2.0 * (lumaNS + lumaEW) + (lumaNW + lumaNE + lumaSW + lumaSE)) * (1.0 / 12.0);
     float subpix = clamp01(abs(lumaAvg - lumaM) / lumaRange);
     float subpixSmooth = (-2.0 * subpix + 3.0) * subpix * subpix;
-    float subpixOffset = subpixSmooth * subpixSmooth * 0.55;
+    float subpixOffset = subpixSmooth * subpixSmooth * subpixCap;
 
     return textureLod(colortex0, uv + normalStep * max(edgeOffset, subpixOffset), 0.0).rgb;
 }
@@ -415,8 +434,9 @@ void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec2 invRes = 1.0 / vec2(textureSize(colortex0, 0));
     vec2 uv = gl_FragCoord.xy * invRes;
-#ifdef FXAA
-    vec3 hdrColor = sampleFxaa(uv, invRes);
+#ifdef USE_FXAA
+    float sceneDepth = texelFetch(depthtex0, texel, 0).r;
+    vec3 hdrColor = sampleFxaa(uv, invRes, sceneDepth);
 #else
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
 #endif
@@ -427,7 +447,11 @@ void main() {
         // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
         if (any(greaterThan(rays, vec3(0.0)))) {
             bool underwater = isEyeInWater == 1;
+#ifdef USE_FXAA
+            float depth = underwater ? texelFetch(depthtex1, texel, 0).r : sceneDepth;
+#else
             float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
+#endif
             float distanceToScene = rayDistanceFromDepth(depth, rayLen);
             hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
                                            : smoothstep(1.5, 20.0, distanceToScene));

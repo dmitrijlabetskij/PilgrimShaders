@@ -124,7 +124,7 @@ void main() {
     vlin.blockLight = vLm.x;
     vlin.shadowFactor = 1.0;
     vlin.matId = MAT_DEFAULT;
-    vlin.handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
+    vlin.handLightLevel = getHandLightLevel();
     vlin.nightVision = nightVision;
   #if defined(DIMENSION_NETHER)
     vVertexLight = shadeNetherOrEndSurface(vlin, false, fogColor);
@@ -284,7 +284,7 @@ void main() {
 #else
     lin.matId = MAT_DEFAULT;
 #endif
-    lin.handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
+    lin.handLightLevel = getHandLightLevel();
     lin.nightVision = nightVision;
 
 #if defined(DIMENSION_NETHER)

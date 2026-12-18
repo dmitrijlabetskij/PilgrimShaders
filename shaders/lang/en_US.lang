@@ -44,8 +44,19 @@ option.ICE_THICKNESS.comment=Tracks ice layers within 10 blocks and hides water 
 option.GLASS_THICKNESS=Glass Thickness
 option.GLASS_THICKNESS.comment=Reduces transmission through thick stained or tinted glass walls within 10 blocks. Does not affect panes.
 
-option.FXAA=Anti-Aliasing (FXAA)
-option.FXAA.comment=Fast edge and subpixel anti-aliasing with no extra buffers or ghosting.
+screen.FXAA=Anti-Aliasing (FXAA)
+option.FXAA=Enable FXAA
+option.FXAA.comment=Distance-adaptive anti-aliasing: preserves close-up texture sharpness while calming distant pixel shimmer.
+option.FXAA_NEAR_STRENGTH=Near Strength
+option.FXAA_NEAR_STRENGTH.comment=Smoothing strength up close (before Near Distance). 0.00 keeps near textures completely crisp.
+option.FXAA_FAR_STRENGTH=Far Strength
+option.FXAA_FAR_STRENGTH.comment=Maximum smoothing strength beyond Far Distance to suppress distant foliage shimmer.
+option.FXAA_NEAR_DIST=Transition Start Distance
+option.FXAA_NEAR_DIST.comment=Distance in blocks where smoothing begins ramping up from near to far strength.
+option.FXAA_FAR_DIST=Transition End Distance
+option.FXAA_FAR_DIST.comment=Distance in blocks where smoothing reaches its far strength cap.
+option.FXAA_CURVE=Transition Curve Steepness
+option.FXAA_CURVE.comment=Ramp shape: < 1.0 ramps up earlier, 1.0 is a smooth S-curve, > 1.0 keeps near blocks sharper for longer.
 
 option.TONEMAP_MODE=Tonemapping Curve
 option.TONEMAP_MODE.0=AgX (Filmic)

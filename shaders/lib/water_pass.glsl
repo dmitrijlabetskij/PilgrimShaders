@@ -463,7 +463,7 @@ void main() {
     lin.shadowFactor = 1.0;
     lin.matId = (vBlockId == BLOCK_LAVA) ? MAT_LAVA
               : ((vBlockId == BLOCK_EMISSIVE) ? MAT_EMISSIVE : MAT_DEFAULT);
-    lin.handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
+    lin.handLightLevel = getHandLightLevel();
     lin.nightVision = nightVision;
 
   #if defined(DIMENSION_NETHER)
@@ -502,7 +502,7 @@ void main() {
     }
 
     vec4 outRgba;
-    float handLightLevel = max(float(heldBlockLightValue), float(heldBlockLightValue2)) / 15.0;
+    float handLightLevel = getHandLightLevel();
     if (vIsWater > 0.5) {
         // Compute water-only path distance (air distance from eye to surface is excluded)
         float waterPathDist;

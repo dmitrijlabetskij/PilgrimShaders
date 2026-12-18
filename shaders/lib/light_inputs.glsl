@@ -4,18 +4,27 @@
 uniform vec3 cameraPosition;
 uniform int heldBlockLightValue;
 uniform int heldBlockLightValue2;
-
-#ifdef COLORED_HANDLIGHT
 uniform int heldItemId;
 uniform int heldItemId2;
 
+float heldLightValue(int blockLightVal, int itemId) {
+    // Lava bucket is not a BlockItem, so Iris reports 0; emit ~9/15 (weaker than torch's 14/15).
+    return (itemId == 11009 && blockLightVal == 0) ? 9.0 : float(blockLightVal);
+}
+
+float getHandLightLevel() {
+    return max(heldLightValue(heldBlockLightValue, heldItemId),
+               heldLightValue(heldBlockLightValue2, heldItemId2)) / 15.0;
+}
+
+#ifdef COLORED_HANDLIGHT
 vec3 heldTint(int item) {
     int i = item - 11000;
     return i >= 0 && i < 12 ? LIGHT_COLORS[i] : vec3(1.02, 0.75, 0.44);
 }
 vec3 handTint() {
-    float a = float(heldBlockLightValue);
-    float b = float(heldBlockLightValue2);
+    float a = heldLightValue(heldBlockLightValue, heldItemId);
+    float b = heldLightValue(heldBlockLightValue2, heldItemId2);
     return (heldTint(heldItemId) * a + heldTint(heldItemId2) * b) / max(a + b, 1.0);
 }
 #endif
