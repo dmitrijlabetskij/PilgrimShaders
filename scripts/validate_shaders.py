@@ -36,9 +36,14 @@ def expand_includes(
         line = raw_line
         if extra_defines:
             for key, val in extra_defines.items():
-                if line.split(maxsplit=2)[:2] == ["#define", key]:
+                stripped = line.lstrip()
+                tokens = line.split(maxsplit=2)[:2]
+                is_commented_def = stripped.startswith("//#define ") and stripped[2:].split(maxsplit=2)[:2] == ["#define", key]
+                if tokens == ["#define", key] or is_commented_def:
                     if val == "UNDEF":
                         line = f"// disabled for variant test: {key}"
+                    elif val == "DEF":
+                        line = f"#define {key}"
                     else:
                         line = f"#define {key} {val}"
                     break
@@ -115,16 +120,30 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
         link(SHADERS_DIR / name, {"WEATHER_SHADOWS": "UNDEF"}, features + ["FORWARD_SHADOWS"])
     variants = [
         {"GOD_RAYS": "UNDEF"}, {"CLOUDS_ENABLED": "UNDEF"}, {"SCREEN_SPACE_SHADOWS": "UNDEF"},
+        {"FXAA": "UNDEF"}, {"GOD_RAYS": "UNDEF", "FXAA": "DEF"},
+        {"SURFACE_PARALLAX": "UNDEF"}, {"SURFACE_PARALLAX": "UNDEF", "AUTO_NORMALS": "DEF"},
+        {"ORE_GLINTS": "UNDEF", "GLOWING_ORES": "DEF"},
         {"SHADOW_SAMPLES": "1", "TONEMAP_MODE": "1"},
         {"SHADOW_SAMPLES": "2"},
         {"SHADOW_SAMPLES": "4", "CLOUDS_ENABLED": "UNDEF", "WAVE_ANIMATION": "UNDEF",
          "DYNAMIC_HANDLIGHT": "UNDEF", "GOD_RAYS": "UNDEF"},
+        # bare_core: all optional modules disabled
+        {key: "UNDEF" for key in (
+            "CLOUDS_ENABLED", "WAVE_ANIMATION", "DYNAMIC_HANDLIGHT", "GOD_RAYS", "FXAA",
+            "SCREEN_SPACE_SHADOWS", "WEATHER_SHADOWS", "ICE_THICKNESS", "GLASS_THICKNESS",
+            "COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT", "ORE_GLINTS", "SOLID_GLINTS",
+            "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE",
+            "AUTO_NORMALS", "SURFACE_PARALLAX", "ROUNDED_RAIN", "FINE_SNOW", "RAIN_SPLASHES",
+        )},
+        # all_on: all optional modules enabled simultaneously
+        {"GLOWING_ORES": "DEF", "SHADOW_PCSS": "1"},
     ]
     variants.extend({"SHADOW_PCSS": "1", "SHADOW_SAMPLES": str(taps)} for taps in (2, 3, 4))
     for options in variants:
         for name in ("deferred", "deferred1", "composite", "gbuffers_water", "gbuffers_entities_translucent",
-                     "gbuffers_terrain", "shadow", "shadow_solid", "shadow_cutout", "shadow_translucent", "shadow_entities", "final"):
-            link(SHADERS_DIR / name, options)
+                     "gbuffers_terrain", "gbuffers_hand", "shadow", "shadow_solid", "shadow_cutout",
+                     "shadow_translucent", "shadow_entities", "world-1/deferred", "world1/deferred", "final"):
+            link(SHADERS_DIR / name, options, features)
 
     return len(programs) * 2 + 1
 

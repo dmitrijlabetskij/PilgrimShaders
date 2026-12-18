@@ -44,7 +44,7 @@ option.ICE_THICKNESS.comment=Tracks ice layers within 10 blocks and hides water 
 option.GLASS_THICKNESS=Glass Thickness
 option.GLASS_THICKNESS.comment=Reduces transmission through thick stained or tinted glass walls within 10 blocks. Does not affect panes.
 
-screen.FXAA=Anti-Aliasing (FXAA)
+screen.ANTIALIASING=Anti-Aliasing (FXAA)
 option.FXAA=Enable FXAA
 option.FXAA.comment=Distance-adaptive anti-aliasing: preserves close-up texture sharpness while calming distant pixel shimmer.
 option.FXAA_NEAR_STRENGTH=Near Strength
@@ -75,6 +75,8 @@ screen.LIGHTS=Lighting
 screen.MATERIALS=Material gloss
 option.AUTO_NORMALS=Auto Texture Relief
 option.AUTO_NORMALS.comment=Derives subtle micro-normals from vanilla texture contrast at close range (up to 24 blocks).
+option.SURFACE_PARALLAX=3D Ice & Crystal Depth
+option.SURFACE_PARALLAX.comment=Refracted 3D interior parallax and fractures for ice, amethyst, and gem blocks.
 option.GLOWING_ORES=Glowing Ores
 option.GLOWING_ORES.comment=Makes ore veins glow independently of scene lighting, including in dark caves and the Nether.
 screen.ORES=Ores

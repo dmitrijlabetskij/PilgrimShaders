@@ -134,6 +134,9 @@ uniform sampler2D gtexture;
 uniform sampler2D depthtex1;
 #ifdef TRACE_ICE
 uniform sampler2D colortex4;
+#if !defined(CLOUDS_ENABLED) || defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+uniform float viewWidth;
+#endif
 #endif
 #ifdef READ_BOUNDARIES
 #include "/lib/volume_grid.glsl"
@@ -318,6 +321,7 @@ float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint mat
 }
 #endif
 
+#ifdef SURFACE_PARALLAX
 // Refracted 3D interior parallax and glacial fractures for regular translucent ice.
 void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 feetPos,
                               vec3 viewDir, vec3 n, float viewDist, float thickness) {
@@ -359,6 +363,7 @@ void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 f
     albedoLinear = mix(albedoLinear, interior, blend);
     alpha = clamp01(alpha + crackDensity * 0.24 * (1.0 - alpha) * nearFade);
 }
+#endif
 
 void main() {
     float viewDist = length(vFeetPos);
@@ -438,7 +443,9 @@ void main() {
 #endif
         float extinction = mix(0.55, 1.10, glassAlpha);
         glassAlpha = 1.0 - exp(-extinction * max(thickness, 0.55));
+#ifdef SURFACE_PARALLAX
         applyTranslucentIceDepth(albedoLinear, glassAlpha, vFeetPos, viewDir, baseNormal, viewDist, thickness);
+#endif
     }
 #ifdef TRACE_GLASS
     if ((vBlockId == BLOCK_STAINED_GLASS || vBlockId == BLOCK_TINTED_GLASS)

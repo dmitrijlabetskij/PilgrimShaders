@@ -311,7 +311,7 @@ vec3 cloudRadiance(float light, float forwardScatter, AtmosphereState atmo) {
 #else
 const float SIMPLE_CLOUD_FAR = 1280.0;
 
-// One horizontal layer, one noise sample, no cloud buffer or ray marching.
+// Fast single-layer fallback clouds with 3-octave detail, analytical sun slope, and Mie scatter.
 vec3 blendSimpleClouds(vec3 background, vec3 viewDir, vec3 origin, float maxDistance,
                        AtmosphereState atmo, float timeSec, float visibility) {
     const float SIMPLE_CLOUD_HEIGHT = 210.0;
@@ -322,15 +322,42 @@ vec3 blendSimpleClouds(vec3 background, vec3 viewDir, vec3 origin, float maxDist
 
     vec2 p = (origin.xz + viewDir.xz * distanceAlongRay) * (1.0 / 105.0) + cloudWind(timeSec);
     const mat2 rotation = mat2(0.80, -0.60, 0.60, 0.80);
-    float density = valueNoise2D(rotation * p * vec2(0.85, 1.2));
-    float cutoff = mix(0.53, 0.35, atmo.rainStrength);
-    float opacity = smoothstep(cutoff, cutoff + 0.22, density);
-    opacity *= (1.0 - smoothstep(600.0, SIMPLE_CLOUD_FAR, distanceAlongRay))
-             * smoothstep(1.0, 7.0, abs(height)) * visibility;
-    float direct = (viewDir.y < 0.0 ? 0.72 : 0.44) + 0.15 * opacity;
-    vec3 cloudColor = atmo.ambientSkyColor + vec3(0.3 * luminance(atmo.ambientSkyColor))
-                    + atmo.directLightColor * direct;
-    return mix(background, cloudColor, opacity);
+    vec2 rp = rotation * p * vec2(0.85, 1.15);
+
+    vec2 frac;
+    vec3 coeff;
+    float base = sampleValueNoise2D(rp, frac, coeff);
+    float detail = 1.0 - smoothstep(260.0, 720.0, distanceAlongRay);
+    float billow = valueNoise2D(rp * 2.75 + vec2(5.3, 17.1));
+    float wisp = valueNoise2D(rp * 6.2 + vec2(29.7, 13.4));
+    float density = base + detail * ((billow - 0.5) * 0.28 + (wisp - 0.5) * 0.12);
+
+    float cutoff = mix(0.52, 0.34, atmo.rainStrength);
+    float opacity = smoothstep(cutoff, cutoff + 0.24, density);
+    if (opacity <= 1e-4) return background;
+
+    vec2 sunProj = rotation * (atmo.shadowLightDir.xz * vec2(0.85, 1.15));
+    float sunSlope = -valueNoise2DSlope(frac, coeff, sunProj);
+    float ridgeLit = clamp01(0.55 + sunSlope * 0.9 + (billow - 0.5) * 0.35 * detail);
+
+    float coreAO = mix(1.0, mix(0.58, 0.80, atmo.dayFactor), opacity);
+    float side = viewDir.y < 0.0 ? 1.0 : 0.68;
+
+    float cosTheta = max(dot(viewDir, atmo.shadowLightDir), 0.0);
+    float c2 = cosTheta * cosTheta;
+    float c4 = c2 * c2;
+    float c16 = c4 * c4 * c4 * c4;
+    float mie = (c4 * 0.22 + c16 * 1.05) * (1.0 - 0.55 * atmo.rainStrength);
+
+    float direct = (0.36 + 0.52 * ridgeLit) * side * coreAO + mie * (1.0 - 0.45 * opacity);
+    vec3 skyFill = (atmo.ambientSkyColor + vec3(0.32 * luminance(atmo.ambientSkyColor)))
+                 * mix(0.82, 1.08, ridgeLit * 0.5 + 0.5);
+    vec3 cloudColor = skyFill + atmo.directLightColor * direct;
+
+    float distFade = 1.0 - smoothstep(600.0, SIMPLE_CLOUD_FAR, distanceAlongRay);
+    cloudColor = mix(atmo.horizonColor, cloudColor, distFade);
+    float alpha = opacity * distFade * smoothstep(1.0, 7.0, abs(height)) * visibility;
+    return mix(background, cloudColor, alpha);
 }
 #endif
 

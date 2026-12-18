@@ -44,7 +44,7 @@ option.ICE_THICKNESS.comment=Учитывает слои льда в преде�
 option.GLASS_THICKNESS=Толщина стекла
 option.GLASS_THICKNESS.comment=Снижает прозрачность толстых стен из окрашенного и тонированного стекла в пределах 10 блоков. Не влияет на стеклянные панели.
 
-screen.FXAA=Сглаживание (FXAA)
+screen.ANTIALIASING=Сглаживание (FXAA)
 option.FXAA=Включить FXAA
 option.FXAA.comment=Адаптивное сглаживание по расстоянию: бережёт резкость текстур вблизи и гасит мерцание пикселей вдали.
 option.FXAA_NEAR_STRENGTH=Сила сглаживания вблизи
@@ -75,6 +75,8 @@ screen.LIGHTS=Освещение
 screen.MATERIALS=Блеск материалов
 option.AUTO_NORMALS=Авто-рельеф текстур
 option.AUTO_NORMALS.comment=Мягкие микро-нормали по контрасту ванильных текстур на ближней дистанции (до 24 блоков).
+option.SURFACE_PARALLAX=3D-глубина льда и кристаллов
+option.SURFACE_PARALLAX.comment=Внутренний преломляющийся параллакс и трещины для льда, аметиста и драгоценных блоков.
 option.GLOWING_ORES=Свечение руд
 option.GLOWING_ORES.comment=Подсвечивает жилы руд независимо от уровня освещения (включая тёмные пещеры и Незер).
 screen.ORES=Руды
