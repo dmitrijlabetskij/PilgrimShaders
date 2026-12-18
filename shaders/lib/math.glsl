@@ -52,6 +52,12 @@ float ignCentered(vec2 fragCoord) {
     return ign(fragCoord) - 0.5;
 }
 
+// Exact per-channel 1-ULP dither for R11F_G11F_B10F (6-bit R/G, 5-bit B mantissas)
+vec3 ditherR11G11B10(vec3 color, float ditherCentered) {
+    vec3 ulp = exp2(floor(log2(max(color, vec3(1e-6)))) - vec3(6.0, 6.0, 5.0));
+    return max(color + step(vec3(1e-6), color) * ulp * ditherCentered, vec3(0.0));
+}
+
 // Remap Minecraft lightmap coordinates [1/32, 31/32] -> exact [0.0, 1.0]
 vec2 remapLightmap(vec2 lmCoord) {
     return clamp01((lmCoord - 0.03125) * (16.0 / 15.0));

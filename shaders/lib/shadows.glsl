@@ -14,15 +14,11 @@
 
 // Distances in units of Iris' orthographic half-width. The terrain culler
 // must cover SHADOW_MAP_EDGE times this width (shadowDistanceRenderMul).
-const float SHADOW_NEAR_END = 0.50;
-const float SHADOW_FADE_START = 1.65;
-const float SHADOW_MAP_EDGE = 2.0;
+const float SHADOW_NEAR_END = 0.35;
+const float SHADOW_FADE_START = 1.00;
+const float SHADOW_MAP_EDGE = 1.25;
 
-float shadowDistortFactor(float radius) {
-    if (radius <= SHADOW_NEAR_END) {
-        return mix(1.0, radius, SHADOW_DISTORTION);
-    }
-
+float shadowProjectedRadius(float radius) {
     // Keep the near projection and its slope at the join. Spend most of
     // the remaining texels at a constant radial density across the far band.
     const float nearFactor = 1.0 - SHADOW_DISTORTION + SHADOW_NEAR_END * SHADOW_DISTORTION;
@@ -30,20 +26,44 @@ float shadowDistortFactor(float radius) {
     const float nearSlope = (1.0 - SHADOW_DISTORTION) / (nearFactor * nearFactor);
     const float farSpan = SHADOW_MAP_EDGE - SHADOW_NEAR_END;
     const float farSlope = 0.8 * (1.0 - nearRadius) / farSpan;
-    const float slopeDelta = nearSlope - farSlope;
-    // Integrate a quadratic falloff in slope. Its area fills the texels
-    // reserved for the transition and maps SHADOW_MAP_EDGE exactly to 1.
-    const float transitionWidth = 3.0 * (1.0 - nearRadius - farSlope * farSpan) / slopeDelta;
+    const float transitionGain = 3.0 * (1.0 - nearRadius - farSlope * farSpan);
+    const float transitionWidth = transitionGain / (nearSlope - farSlope);
+    const float invTransitionWidth = 1.0 / transitionWidth;
     float distancePastNear = radius - SHADOW_NEAR_END;
-    float t = min(distancePastNear / transitionWidth, 1.0);
-    float transition = transitionWidth * t * (1.0 - t + t * t * (1.0 / 3.0));
-    float projectedRadius = nearRadius + farSlope * distancePastNear + slopeDelta * transition;
-    return radius / projectedRadius;
+    float t = min(distancePastNear * invTransitionWidth, 1.0);
+    float transition = t * (1.0 - t + t * t * (1.0 / 3.0));
+    return nearRadius + farSlope * distancePastNear + transitionGain * transition;
+}
+
+float shadowRadialStretch(float radius) {
+    if (radius <= SHADOW_NEAR_END) {
+        return mix(1.0, radius, SHADOW_DISTORTION);
+    }
+    const float nearFactor = 1.0 - SHADOW_DISTORTION + SHADOW_NEAR_END * SHADOW_DISTORTION;
+    const float nearRadius = SHADOW_NEAR_END / nearFactor;
+    const float nearSlope = (1.0 - SHADOW_DISTORTION) / (nearFactor * nearFactor);
+    const float farSpan = SHADOW_MAP_EDGE - SHADOW_NEAR_END;
+    const float farSlope = 0.8 * (1.0 - nearRadius) / farSpan;
+    const float slopeDelta = nearSlope - farSlope;
+    const float invTransitionWidth = slopeDelta / (3.0 * (1.0 - nearRadius - farSlope * farSpan));
+    float t = min((radius - SHADOW_NEAR_END) * invTransitionWidth, 1.0);
+    return 1.0 / (farSlope + slopeDelta * sq(1.0 - t));
+}
+
+float shadowDistortFactor(float radius) {
+    if (radius <= SHADOW_NEAR_END) {
+        return mix(1.0, radius, SHADOW_DISTORTION);
+    }
+    return radius / shadowProjectedRadius(radius);
 }
 
 vec4 distortShadowClip(vec4 clipPos) {
-    float factor = shadowDistortFactor(length(clipPos.xy));
-    clipPos.xy /= factor;
+    float radius = length(clipPos.xy);
+    if (radius <= SHADOW_NEAR_END) {
+        clipPos.xy /= mix(1.0, radius, SHADOW_DISTORTION);
+    } else {
+        clipPos.xy *= shadowProjectedRadius(radius) / radius;
+    }
     clipPos.z *= 0.5;
     return clipPos;
 }
@@ -53,7 +73,7 @@ float filterNearShadow(
     sampler2DShadow shadowTex,
     sampler2D shadowDepthTex,
     vec3 shadowUV,
-    mat4 shadowVP,
+    mat3 shadowBasis,
     float radialDist,
     float texelWorldSize,
     float shadowRes,
@@ -100,7 +120,7 @@ float filterNearShadow(
     }
 
     if (minBlocker < shadowUV.z) {
-        float uvZPerBlock = 0.25 * length(vec3(shadowVP[0][2], shadowVP[1][2], shadowVP[2][2]));
+        float uvZPerBlock = 0.25 * length(vec3(shadowBasis[0][2], shadowBasis[1][2], shadowBasis[2][2]));
         float casterDist = (shadowUV.z - minBlocker) / max(uvZPerBlock, 1e-5);
 
         // Keep standing/low objects sharp; widen penumbra cleanly above ~2.5 blocks height up to 0.32 blocks
@@ -172,10 +192,10 @@ float shadowMapFade(float rangeRatio) {
 float sampleShadowMap(
     sampler2DShadow shadowTex,
     sampler2D shadowDepthTex,
-    vec4 unbiasedClip,
+    vec3 unbiasedClip,
     vec3 worldNormal,
     float NdotL,
-    mat4 shadowVP,
+    mat3 shadowBasis,
     float shadowDist,
     float viewDist,
     float shadowRes,
@@ -208,23 +228,24 @@ float sampleShadowMap(
 
     float radialDist = sqrt(radialDistSq);
     float distortFactor = shadowDistortFactor(radialDist);
-    float texelWorldSize = (2.0 * shadowDist / shadowRes) * distortFactor;
+    float biasStretch = mix(distortFactor, min(shadowRadialStretch(radialDist), 3.0), 0.65);
+    float texelWorldSize = (2.0 * shadowDist / shadowRes) * biasStretch;
 
     // Normal-offset bias paired with PCF radius so slopes never self-shadow,
     // without pushing past thin walls or indoor block corners.
     float biasScale = isFoliage ? 1.55 : (1.35 + 1.25 * (1.0 - max(NdotL, 0.0)));
-    vec3 normalClipDelta = mat3(shadowVP) * (worldNormal * (texelWorldSize * biasScale));
-    vec4 shadowClip = vec4(unbiasedClip.xyz + normalClipDelta, unbiasedClip.w);
-    shadowClip.xy /= distortFactor;
+    vec3 normalClipDelta = shadowBasis * (worldNormal * (texelWorldSize * biasScale));
+    vec3 shadowClip = unbiasedClip + normalClipDelta;
+    shadowClip.xy *= (1.0 / distortFactor);
     shadowClip.z *= 0.5;
 
-    vec3 shadowUV = shadowClip.xyz * 0.5 + 0.5;
+    vec3 shadowUV = shadowClip * 0.5 + 0.5;
     if (shadowUV.z <= 0.0 || shadowUV.z >= 1.0) {
         return distantVisibility;
     }
 
-    // Receiver Z bias scaled by distortion factor to eliminate grazing acne
-    shadowUV.z -= 0.00095 * distortFactor;
+    // Receiver Z bias scaled by radial stretch to eliminate grazing acne on distant slopes
+    shadowUV.z -= 0.00095 * biasStretch;
 
     float visibility;
 #if SHADOW_SAMPLES > 1
@@ -236,7 +257,7 @@ float sampleShadowMap(
         // Keep a finite transition width as the near band collapses to zero.
         float filterWeight = 1.0 - smoothstep(filterEnd - 0.10, filterEnd, rangeRatio);
         visibility = filterNearShadow(
-            shadowTex, shadowDepthTex, shadowUV, shadowVP, radialDist,
+            shadowTex, shadowDepthTex, shadowUV, shadowBasis, radialDist,
             texelWorldSize, shadowRes, fragCoord, filterWeight
         );
     } else
@@ -244,8 +265,21 @@ float sampleShadowMap(
     {
         // Keep the hardware PCF footprint inside the map even after normal bias.
         float margin = 0.5 / shadowRes;
+#if SHADOW_SAMPLES > 1
+        if (filterEnd > 0.001) {
+            vec2 off = vec2(0.45 / shadowRes);
+            vec2 uv0 = clamp(shadowUV.xy - off, vec2(margin), vec2(1.0 - margin));
+            vec2 uv1 = clamp(shadowUV.xy + off, vec2(margin), vec2(1.0 - margin));
+            visibility = 0.5 * (texture(shadowTex, vec3(uv0, shadowUV.z))
+                              + texture(shadowTex, vec3(uv1, shadowUV.z)));
+        } else {
+            shadowUV.xy = clamp(shadowUV.xy, vec2(margin), vec2(1.0 - margin));
+            visibility = texture(shadowTex, shadowUV);
+        }
+#else
         shadowUV.xy = clamp(shadowUV.xy, vec2(margin), vec2(1.0 - margin));
         visibility = texture(shadowTex, shadowUV);
+#endif
     }
 
     // Gentle terminator smoothing on grazing angles and blend to skylight near the map edge

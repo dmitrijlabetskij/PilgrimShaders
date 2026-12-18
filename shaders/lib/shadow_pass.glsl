@@ -3,10 +3,17 @@
 
 #include "/lib/thickness_options.glsl"
 #include "/lib/light_options.glsl"
-#if defined(VERTEX_SHADER) && defined(USE_LIGHT_GRID)
-#extension GL_ARB_shader_image_load_store : require
+
+#if !defined(SHADOW_SOLID) && !defined(SHADOW_CUTOUT) && !defined(SHADOW_TRANSLUCENT) && !defined(SHADOW_ENTITIES)
+#define SHADOW_FALLBACK
 #endif
-#if defined(VERTEX_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS)) && !defined(SHADOW_SOLID)
+
+#if defined(VERTEX_SHADER) && defined(USE_LIGHT_GRID) && !defined(SHADOW_ENTITIES)
+#extension GL_ARB_shader_image_load_store : require
+#define SHADOW_RECORD_LIGHT
+#endif
+
+#if defined(VERTEX_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS)) && (defined(SHADOW_TRANSLUCENT) || defined(SHADOW_FALLBACK))
 #extension GL_ARB_shader_image_load_store : require
 #define WRITE_BOUNDARIES
 #endif
@@ -19,17 +26,17 @@
 
 #include "/lib/shadows.glsl"
 
-#if !defined(SHADOW_SOLID) || defined(USE_LIGHT_GRID)
+#if defined(SHADOW_FALLBACK) || defined(SHADOW_CUTOUT) || defined(SHADOW_TRANSLUCENT) || defined(SHADOW_RECORD_LIGHT)
 in vec4 mc_Entity;
 in vec4 at_midBlock;
 uniform vec3 cameraPosition;
 #endif
-#ifdef USE_LIGHT_GRID
+
+#ifdef SHADOW_RECORD_LIGHT
 #include "/lib/light_grid.glsl"
 layout(r32ui) uniform coherent uimage3D pilgrimSources;
 
 void recordLight(vec3 pos, int id) {
-    if ((gl_VertexID & 3) != 0) return;
     if (id >= 11000) id -= 1000;
     int slot = id == BLOCK_LAVA ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
     if (slot < 0 || slot >= 12) return;
@@ -39,51 +46,132 @@ void recordLight(vec3 pos, int id) {
     // Duplicate faces are idempotent. Store occupied thirds along each axis.
     uvec3 sub = uvec3(fract(center) * 3.0);
     uint bits = (1u << uint(slot)) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
-    imageAtomicOr(pilgrimSources, cell, bits);
+    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
 }
 #endif
 
-#ifdef SHADOW_SOLID
-
 in vec3 vaPosition;
-
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 uniform vec3 chunkOffset;
+
+#if defined(SHADOW_SOLID)
 
 void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #else
     vec3 modelPos = vaPosition + chunkOffset;
-#ifdef USE_LIGHT_GRID
-    recordLight(modelPos, int(mc_Entity.x + 0.5));
-#endif
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(modelPos, int(mc_Entity.x + 0.5));
+  #endif
     gl_Position = distortShadowClip(projectionMatrix * modelViewMatrix * vec4(modelPos, 1.0));
 #endif
 }
 
-#else
+#elif defined(SHADOW_TRANSLUCENT)
 
-in vec3 vaPosition;
+#ifdef WRITE_BOUNDARIES
+#include "/lib/volume_grid.glsl"
+in vec3 vaNormal;
+layout(r32ui) uniform coherent uimage3D boundaryImage;
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferProjection;
+
+uint projectedVolumeTiles(vec3 center) {
+    vec3 v = (gbufferModelView * vec4(center, 1.0)).xyz;
+    if (v.z >= 0.9) return 0u;
+    vec2 scale = vec2(gbufferProjection[0][0], gbufferProjection[1][1]);
+    vec2 lo = v.xy - 0.9;
+    vec2 hi = v.xy + 0.9;
+    lo = lo * scale / max(vec2(-v.z) + sign(lo) * 0.9, vec2(0.001));
+    hi = hi * scale / max(vec2(-v.z) - sign(hi) * 0.9, vec2(0.001));
+    if (any(greaterThan(lo, vec2(1))) || any(lessThan(hi, vec2(-1)))) return 0u;
+    ivec2 a = ivec2(clamp((lo + 1.0) * vec2(4, 2), vec2(0), vec2(7, 3)));
+    ivec2 b = ivec2(clamp((hi + 1.0) * vec2(4, 2), vec2(0), vec2(7, 3)));
+    uint row = ((2u << uint(b.x)) - (1u << uint(a.x)));
+    uint mask = 0u;
+    for (int y = a.y; y <= b.y; ++y) mask |= row << uint(8 * y);
+    return mask;
+}
+#endif
+
+void main() {
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#else
+    int mappedBlockId = int(mc_Entity.x + 0.5);
+    int blockId = blockMaterialId(mappedBlockId);
+    vec3 modelPos = vaPosition + chunkOffset;
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(modelPos, mappedBlockId);
+  #endif
+    if (blockId == BLOCK_WATER) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+  #ifdef WRITE_BOUNDARIES
+    uint material = volumeType(blockId);
+    if (material != 0u && (gl_VertexID & 3) == 0) {
+        vec3 center = modelPos + at_midBlock.xyz * (1.0 / 64.0) + fract(cameraPosition);
+        ivec3 cell = ivec3(floor(center)) + VOLUME_GRID_ORIGIN;
+        vec3 rel = vec3(cell - VOLUME_GRID_ORIGIN) + 0.5 - fract(cameraPosition);
+        vec3 nearest = max(abs(rel) - 0.5, vec3(0.0));
+        if (volumeGridContains(cell) && dot(nearest, nearest) < sq(VOLUME_FAR)) {
+            uint tiles = projectedVolumeTiles(rel);
+            if (tiles != 0u) {
+    #ifdef TRACE_ICE
+                if (material == VOLUME_ICE) imageAtomicOr(boundaryImage, ICE_MASK, tiles);
+    #endif
+                int axis = volumeMajorAxis(vaNormal);
+                uint face = volumeFaceBit(axis, vaNormal[axis] > 0.0);
+                imageAtomicOr(boundaryImage, volumeFaceTexel(cell), (face | (material << 6u)) << volumeFaceShift(cell));
+            }
+        }
+    }
+  #endif
+    gl_Position = distortShadowClip(projectionMatrix * modelViewMatrix * vec4(modelPos, 1.0));
+#endif
+}
+
+#elif defined(SHADOW_ENTITIES)
+
+in vec2 vaUV0;
+uniform mat4 textureMatrix;
+uniform mat4 shadowModelViewInverse;
+
+out vec2 vUv;
+out vec3 vEntityFeetPos;
+
+void main() {
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+    vUv = vec2(0.0);
+    vEntityFeetPos = vec3(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#else
+    vec4 viewPos = modelViewMatrix * vec4(vaPosition + chunkOffset, 1.0);
+    vEntityFeetPos = (shadowModelViewInverse * viewPos).xyz;
+    vUv = (textureMatrix * vec4(vaUV0, 0.0, 1.0)).xy;
+    gl_Position = distortShadowClip(projectionMatrix * viewPos);
+#endif
+}
+
+#else // SHADOW_CUTOUT or SHADOW_FALLBACK
+
 in vec2 vaUV0;
 #ifdef WEATHER_SHADOWS
 uniform float rainStrength;
 #endif
-
-
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
 uniform mat4 textureMatrix;
-uniform vec3 chunkOffset;
 
-#ifdef MC_RENDER_STAGE_ENTITIES
+#if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
 uniform mat4 shadowModelViewInverse;
 uniform int renderStage;
 
 flat out int vIsEntity;
 out vec3 vEntityFeetPos;
 #endif
+
 #ifdef WRITE_BOUNDARIES
 #include "/lib/volume_grid.glsl"
 in vec3 vaNormal;
@@ -101,20 +189,21 @@ uint projectedVolumeTiles(vec3 center) {
     lo = lo * scale / max(vec2(-v.z) + sign(lo) * 0.9, vec2(0.001));
     hi = hi * scale / max(vec2(-v.z) - sign(hi) * 0.9, vec2(0.001));
     if (any(greaterThan(lo, vec2(1))) || any(lessThan(hi, vec2(-1)))) return 0u;
-    ivec2 a = ivec2(clamp((lo + 1.0) * vec2(4,2), vec2(0), vec2(7,3)));
-    ivec2 b = ivec2(clamp((hi + 1.0) * vec2(4,2), vec2(0), vec2(7,3)));
+    ivec2 a = ivec2(clamp((lo + 1.0) * vec2(4, 2), vec2(0), vec2(7, 3)));
+    ivec2 b = ivec2(clamp((hi + 1.0) * vec2(4, 2), vec2(0), vec2(7, 3)));
     uint row = ((2u << uint(b.x)) - (1u << uint(a.x)));
     uint mask = 0u;
     for (int y = a.y; y <= b.y; ++y) mask |= row << uint(8 * y);
     return mask;
 }
 #endif
+
 out vec2 vUv;
 flat out int vNoMipmaps;
 
 void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
-  #ifdef MC_RENDER_STAGE_ENTITIES
+  #if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
     vIsEntity = 0;
     vEntityFeetPos = vec3(0.0);
   #endif
@@ -128,24 +217,27 @@ void main() {
     vNoMipmaps = int(blockUsesBaseMip(mappedBlockId));
 
     vec3 modelPos = vaPosition + chunkOffset;
-#ifdef USE_LIGHT_GRID
-    recordLight(modelPos, int(mc_Entity.x + 0.5));
-#endif
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(modelPos, mappedBlockId);
+  #endif
     // Cull whole plants by block center so no triangle straddles the cutoff.
     // Keep tree canopies, buildings and solid terrain in the outer band.
-    bool skipCaster = blockId == BLOCK_WATER;
+    bool skipCaster = false;
+  #ifdef SHADOW_FALLBACK
+    skipCaster = blockId == BLOCK_WATER;
+  #endif
     if (blockId == BLOCK_FOLIAGE_GROUND) {
         vec3 offset = fract(cameraPosition);
         vec3 center = floor(modelPos + at_midBlock.xyz * (1.0 / 64.0) + offset) + 0.5 - offset;
         float plantRange = shadowDistance;
-#ifdef WEATHER_SHADOWS
+  #ifdef WEATHER_SHADOWS
         // Keep a guard band for short shadows cast into the visible area.
         plantRange *= mix(1.0, 0.60, smoothstep(0.75, 1.0, rainStrength));
-#endif
+  #endif
         skipCaster = dot(center, center) >= sq(plantRange);
     }
     if (skipCaster) {
-  #ifdef MC_RENDER_STAGE_ENTITIES
+  #if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
         vIsEntity = 0;
         vEntityFeetPos = vec3(0.0);
   #endif
@@ -154,7 +246,7 @@ void main() {
         return;
     }
 
-#ifdef WRITE_BOUNDARIES
+  #ifdef WRITE_BOUNDARIES
     uint material = volumeType(blockId);
     if (material != 0u && (gl_VertexID & 3) == 0) {
         vec3 center = modelPos + at_midBlock.xyz * (1.0 / 64.0) + fract(cameraPosition);
@@ -165,20 +257,19 @@ void main() {
         if (volumeGridContains(cell) && dot(nearest, nearest) < sq(VOLUME_FAR)) {
             uint tiles = projectedVolumeTiles(rel);
             if (tiles != 0u) {
-#ifdef TRACE_ICE
+    #ifdef TRACE_ICE
                 if (material == VOLUME_ICE) imageAtomicOr(boundaryImage, ICE_MASK, tiles);
-#endif
+    #endif
                 int axis = volumeMajorAxis(vaNormal);
                 uint face = volumeFaceBit(axis, vaNormal[axis] > 0.0);
                 imageAtomicOr(boundaryImage, volumeFaceTexel(cell), (face | (material << 6u)) << volumeFaceShift(cell));
-                memoryBarrier();
             }
         }
     }
-#endif
+  #endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
 
-  #ifdef MC_RENDER_STAGE_ENTITIES
+  #if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
     vIsEntity = (renderStage == MC_RENDER_STAGE_ENTITIES) ? 1 : 0;
     vEntityFeetPos = (vIsEntity == 1) ? (shadowModelViewInverse * viewPos).xyz : vec3(0.0);
   #endif
@@ -188,22 +279,43 @@ void main() {
 #endif
 }
 
-#endif // SHADOW_SOLID
+#endif // Shadow vertex stage modes
 
 #elif defined(FRAGMENT_SHADER)
 
-#ifdef SHADOW_SOLID
+#if defined(SHADOW_SOLID) || defined(SHADOW_TRANSLUCENT)
 
-// Pure depth-only solid pass: zero discard, zero texture fetch -> full Hi-Z / Early-Z!
+// Pure depth-only pass: zero discard, zero texture fetch -> full Hi-Z / Early-Z!
 void main() {
 }
 
-#else
+#elif defined(SHADOW_ENTITIES)
 
 uniform sampler2D gtexture;
 uniform float alphaTestRef;
 
-#ifdef MC_RENDER_STAGE_ENTITIES
+in vec2 vUv;
+in vec3 vEntityFeetPos;
+
+void main() {
+#if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+    discard;
+#else
+    if (dot(vEntityFeetPos, vEntityFeetPos) > 4096.0) {
+        discard;
+    }
+    if (alphaTestRef > 0.0 && texture(gtexture, vUv).a < alphaTestRef) {
+        discard;
+    }
+#endif
+}
+
+#else // SHADOW_CUTOUT or SHADOW_FALLBACK
+
+uniform sampler2D gtexture;
+uniform float alphaTestRef;
+
+#if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
 flat in int vIsEntity;
 in vec3 vEntityFeetPos;
 #endif
@@ -215,7 +327,7 @@ void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
     discard;
 #else
-  #ifdef MC_RENDER_STAGE_ENTITIES
+  #if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
     // Hard-cap entity/player shadow casting at 64 blocks regardless of shadowDistance setting
     if (vIsEntity == 1 && dot(vEntityFeetPos, vEntityFeetPos) > 4096.0) {
         discard;
@@ -230,7 +342,7 @@ void main() {
 #endif
 }
 
-#endif // SHADOW_SOLID
+#endif // Shadow fragment stage modes
 
 #endif // VERTEX_SHADER / FRAGMENT_SHADER
 #endif // LIB_SHADOW_PASS_GLSL

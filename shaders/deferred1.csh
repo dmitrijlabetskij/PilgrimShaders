@@ -8,6 +8,7 @@ const ivec3 workGroups = ivec3(PILGRIM_GRID_WORKGROUPS, PILGRIM_GRID_WORKGROUPS,
 layout(r32ui) uniform readonly uimage3D pilgrimSources;
 layout(rgba8) uniform writeonly image3D pilgrimLight;
 layout(rgba8) uniform writeonly image3D pilgrimDirection;
+uniform vec3 cameraPosition;
 
 // Cache one cell of halo around the work group. Average occupied subcells
 // independently on each axis to locate isolated lights to the nearest block.
@@ -20,7 +21,7 @@ float axisOffset(uint bits) {
 void main() {
     for (int i = int(gl_LocalInvocationIndex); i < 216; i += 64) {
         ivec3 cell = ivec3(gl_WorkGroupID) * 4 + ivec3(i % 6, i / 6 % 6, i / 36) - 1;
-        uint bits = lightCellInBounds(cell) ? imageLoad(pilgrimSources, cell).r : 0u;
+        uint bits = lightCellInBounds(cell) ? imageLoad(pilgrimSources, lightSourceTexel(cell, cameraPosition)).r : 0u;
         uint mask = bits & 4095u;
         colors[i] = vec4(0.0);
         if (mask == 0u) continue;

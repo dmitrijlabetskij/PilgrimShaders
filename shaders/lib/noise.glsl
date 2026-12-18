@@ -37,6 +37,48 @@ float valueNoise2D(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Fast 3D trilinear value noise with cubic Hermite smoothing (0 texture reads)
+float valueNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    ivec3 ip = ivec3(i);
+    float n000 = hash31(ip);
+    float n100 = hash31(ip + ivec3(1, 0, 0));
+    float n010 = hash31(ip + ivec3(0, 1, 0));
+    float n110 = hash31(ip + ivec3(1, 1, 0));
+    float n001 = hash31(ip + ivec3(0, 0, 1));
+    float n101 = hash31(ip + ivec3(1, 0, 1));
+    float n011 = hash31(ip + ivec3(0, 1, 1));
+    float n111 = hash31(ip + ivec3(1, 1, 1));
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+// World-anchored 3D trilinear value noise that avoids float precision loss and modulo jumps.
+float valueNoise3DWorld(ivec3 cellOffset, vec3 localPos) {
+    vec3 i = floor(localPos);
+    vec3 f = localPos - i;
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    ivec3 ip = cellOffset + ivec3(i);
+    float n000 = hash31(ip);
+    float n100 = hash31(ip + ivec3(1, 0, 0));
+    float n010 = hash31(ip + ivec3(0, 1, 0));
+    float n110 = hash31(ip + ivec3(1, 1, 0));
+    float n001 = hash31(ip + ivec3(0, 0, 1));
+    float n101 = hash31(ip + ivec3(1, 0, 1));
+    float n011 = hash31(ip + ivec3(0, 1, 1));
+    float n111 = hash31(ip + ivec3(1, 1, 1));
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
 #ifdef WATER_NOISE_TABLE
 uniform sampler2D waterNoiseTable;
 #endif

@@ -63,10 +63,10 @@ flat out vec3 vAtmoAmbGround;
 flat out vec3 vAtmoSunDir;
 flat out vec3 vAtmoShadowDir;
 #ifdef FORWARD_SHADOWS
-flat out vec4 vShadowC0;
-flat out vec4 vShadowC1;
-flat out vec4 vShadowC2;
-flat out vec4 vShadowC3;
+out vec3 vShadowClip;
+flat out vec3 vShadowC0;
+flat out vec3 vShadowC1;
+flat out vec3 vShadowC2;
 #endif
 #endif
 
@@ -87,8 +87,12 @@ void main() {
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
     vFeetPos = (gbufferModelViewInverse * viewPos).xyz;
 
+#ifdef FORWARD_WEATHER
+    vWorldNormal = vec3(0.0, 1.0, 0.0);
+#else
     vec3 viewNormal = safeNormalize(normalMatrix * vaNormal, vec3(0.0, 1.0, 0.0));
     vWorldNormal = safeNormalize(mat3(gbufferModelViewInverse) * viewNormal, vec3(0.0, 1.0, 0.0));
+#endif
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
@@ -103,10 +107,10 @@ void main() {
     vAtmoShadowDir = atmo.shadowLightDir;
 #ifdef FORWARD_SHADOWS
     mat4 shadowVP = shadowProjection * shadowModelView;
-    vShadowC0 = shadowVP[0];
-    vShadowC1 = shadowVP[1];
-    vShadowC2 = shadowVP[2];
-    vShadowC3 = shadowVP[3];
+    vShadowClip = (shadowVP * vec4(vFeetPos, 1.0)).xyz;
+    vShadowC0 = shadowVP[0].xyz;
+    vShadowC1 = shadowVP[1].xyz;
+    vShadowC2 = shadowVP[2].xyz;
 #endif
 #endif
 
@@ -177,10 +181,10 @@ flat in vec3 vAtmoAmbGround;
 flat in vec3 vAtmoSunDir;
 flat in vec3 vAtmoShadowDir;
 #ifdef FORWARD_SHADOWS
-flat in vec4 vShadowC0;
-flat in vec4 vShadowC1;
-flat in vec4 vShadowC2;
-flat in vec4 vShadowC3;
+in vec3 vShadowClip;
+flat in vec3 vShadowC0;
+flat in vec3 vShadowC1;
+flat in vec3 vShadowC2;
 #endif
 #endif
 
@@ -313,22 +317,26 @@ void main() {
     #ifdef FORWARD_HAND
     lin.shadowFactor = smoothstep(0.40, 0.95, vLm.y);
     #else
-    mat4 shadowVP = mat4(vShadowC0, vShadowC1, vShadowC2, vShadowC3);
-    lin.shadowFactor = sampleShadowMap(
-        shadowtex0,
-        shadowtex1,
-        shadowVP * vec4(vFeetPos, 1.0),
-        lin.worldNormal,
-        dot(lin.worldNormal, atmo.shadowLightDir),
-        shadowVP,
-        shadowDistance, viewDist,
-        float(shadowMapResolution),
-        gl_FragCoord.xy,
-        atmo.shadowFade,
-        atmo.rainStrength,
-        vLm.y,
-        false
-    );
+    float NdotL = dot(lin.worldNormal, atmo.shadowLightDir);
+    if (atmo.shadowFade <= 0.001 || NdotL <= 0.0) {
+        lin.shadowFactor = 0.0;
+    } else {
+        lin.shadowFactor = sampleShadowMap(
+            shadowtex0,
+            shadowtex1,
+            vShadowClip,
+            lin.worldNormal,
+            NdotL,
+            mat3(vShadowC0, vShadowC1, vShadowC2),
+            shadowDistance, viewDist,
+            float(shadowMapResolution),
+            gl_FragCoord.xy,
+            atmo.shadowFade,
+            atmo.rainStrength,
+            vLm.y,
+            false
+        );
+    }
     #endif
     #else
     lin.shadowFactor = 1.0; // Skip shadow read on particles for speed

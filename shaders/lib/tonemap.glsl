@@ -42,8 +42,8 @@ vec3 tonemapAgX(vec3 col) {
     col = clamp01((col - minEv) / (maxEv - minEv));
     col = agxDefaultContrastApprox(col);
     col = agxOutMat * col;
-    // agxOutMat outputs display-encoded (~sRGB 2.2) values; decode back to linear
-    return pow(clamp01(col), vec3(2.2));
+    // agxOutMat outputs display-encoded (~sRGB) values directly.
+    return clamp01(col);
 }
 
 // Stephen Hill ACES RRT+ODT fit
@@ -72,21 +72,23 @@ vec3 applyGradingAndTonemap(vec3 hdrColor, vec2 fragCoord) {
     vec3 col = max(hdrColor, vec3(0.0)) * EXPOSURE;
 
 #if TONEMAP_MODE == 0
-    col = tonemapAgX(col);
+    vec3 srgb = tonemapAgX(col);
+    float luma = luminance(srgb);
+    srgb = clamp01(mix(vec3(luma), srgb, SATURATION));
 #else
     col = tonemapACES(col);
-#endif
-
     // Saturation in linear space (preserves luminance accurately)
     float luma = luminance(col);
     col = max(mix(vec3(luma), col, SATURATION), vec3(0.0));
-
-    // Linear -> sRGB + non-crushing S-curve contrast + 8-bit IGN dither
     vec3 srgb = linearToSrgb(col);
+#endif
+
+    // Non-crushing S-curve contrast + 8-bit triangular TPDF IGN dither
     float cAmt = (CONTRAST - 1.0) * 1.5;
     vec3 sCurve = srgb * srgb * (3.0 - 2.0 * srgb);
     srgb = clamp01(srgb + (sCurve - srgb) * cAmt);
-    srgb += ignCentered(fragCoord) / 255.0;
+    float tpdf = ign(fragCoord) - ign(fragCoord + vec2(37.0, 17.0));
+    srgb += tpdf / 255.0;
     return clamp01(srgb);
 }
 

@@ -47,10 +47,11 @@ vec3 calcWaterNormal(
         g3 = vec2(dot(m3[0], w3.yz), dot(m3[1], w3.yz)) * fade;
     }
     float rainBoost = 1.0 + 0.55 * rainStrength;
+    float distDamp = 1.0 / (1.0 + max(viewDist - 32.0, 0.0) * 0.0085);
 
     vec2 g1 = vec2(dot(m1[0], w1.yz), dot(m1[1], w1.yz));
     vec2 g2 = vec2(dot(m2[0], w2.yz), dot(m2[1], w2.yz));
-    vec2 totalGrad = (g1 * 0.12 + g2 * 0.055 + g3 * 0.022) * (rainBoost * flatWeight);
+    vec2 totalGrad = (g1 * 0.12 + g2 * 0.055 + g3 * 0.022) * (rainBoost * flatWeight * distDamp);
 
     return normalize(vec3(-totalGrad.x, baseNormal.y, -totalGrad.y));
 }

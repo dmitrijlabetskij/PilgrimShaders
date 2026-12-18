@@ -27,6 +27,8 @@ value.ENTITY_SHADOW_RANGE.0.4=80%
 value.ENTITY_SHADOW_RANGE.0.5=100%
 option.SHADOW_DISTORTION=Фокус теней у игрока
 option.SHADOW_DISTORTION.comment=Увеличивает плотность текселей теней вблизи игрока без роста разрешения карты.
+option.SCREEN_SPACE_SHADOWS=Экранные тени (SSS)
+option.SCREEN_SPACE_SHADOWS.comment=Лёгкая трассировка по буферу глубины. Убирает зубцы на дальних склонах и добавляет мелкие контактные тени без нагрузки на CPU.
 
 option.CLOUDS_ENABLED=Объёмные облака
 option.CLOUDS_ENABLED.comment=При выключении используется упрощённый плоский слой облаков.
@@ -53,6 +55,10 @@ option.FOG_DENSITY=Плотность тумана
 
 screen.LIGHTS=Освещение
 screen.MATERIALS=Блеск материалов
+option.AUTO_NORMALS=Авто-рельеф текстур
+option.AUTO_NORMALS.comment=Мягкие микро-нормали по контрасту ванильных текстур на ближней дистанции (до 24 блоков).
+option.GLOWING_ORES=Свечение руд
+option.GLOWING_ORES.comment=Подсвечивает жилы руд независимо от уровня освещения (включая тёмные пещеры и Незер).
 screen.ORES=Руды
 screen.SOLIDS=Блоки
 screen.ROCKS=Породы и кирпичи

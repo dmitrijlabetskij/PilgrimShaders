@@ -2,13 +2,15 @@
 vec3 reflectedGlint(LightingInputs s, vec3 direct, vec3 sun, vec3 block, vec3 hand) {
     vec3 n = s.worldNormal;
     vec3 v = -s.viewDir;
-    bool ore = s.gloss.z >= 32.0;
-    float power = (ore ? 5.0 : 12.0) * exp2(s.gloss.y);
+    bool isSolidIce = (s.gloss.y == 1.0 && s.gloss.z >= 32.0);
+    bool isBlueIce = isSolidIce && (int(s.gloss.z) & 16) != 0;
+    bool ore = !isSolidIce && s.gloss.z >= 32.0;
+    float power = isSolidIce ? (isBlueIce ? 96.0 : 56.0) : ((ore ? 5.0 : 12.0) * exp2(s.gloss.y));
     float strength = s.gloss.x;
 #ifdef GRAIN_GLINTS
     float nearWeight = 1.0 - smoothstep(5.0, 18.0, length(s.feetPos));
     vec3 jitter = fract(s.gloss.z * vec3(0.75488, 0.56984, 0.43829)) - 0.5;
-    n = normalize(n + jitter * (0.32 * nearWeight));
+    n = normalize(n + jitter * ((isSolidIce ? 0.12 : 0.32) * nearWeight));
     strength *= 1.0 + jitter.y * nearWeight;
 #endif
     float viewTerm = clamp01(dot(n, v));

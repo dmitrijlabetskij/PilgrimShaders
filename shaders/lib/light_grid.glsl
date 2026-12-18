@@ -35,4 +35,17 @@ vec3 lightGridPosition(vec3 cameraRelative, vec3 cameraWorldPos) {
          + fract(cameraWorldPos / LIGHT_CELL_SIZE) + vec3(LIGHT_GRID_SIZE / 2);
 }
 
+ivec3 lightCameraCell(vec3 cameraWorldPos) {
+    return ivec3(floor(cameraWorldPos / LIGHT_CELL_SIZE));
+}
+
+ivec3 lightToroidalTexel(ivec3 worldCell) {
+    ivec3 t = worldCell % LIGHT_GRID_SIZE;
+    return t + ivec3(lessThan(t, ivec3(0))) * LIGHT_GRID_SIZE;
+}
+
+ivec3 lightSourceTexel(ivec3 cell, vec3 cameraWorldPos) {
+    return lightToroidalTexel(lightCameraCell(cameraWorldPos) + cell - (LIGHT_GRID_SIZE / 2));
+}
+
 #endif

@@ -13,8 +13,9 @@ const float shadowIntervalSize = 4.0;
 const bool shadowHardwareFiltering = true;
 const bool shadowtex0HardwareFiltering = true;
 
-#define ENTITY_SHADOW_RANGE 0.5   // [0.2 0.25 0.34 0.4 0.5]
+#define ENTITY_SHADOW_RANGE 0.4   // [0.2 0.25 0.34 0.4 0.5]
 #define WEATHER_SHADOWS
+#define SCREEN_SPACE_SHADOWS
 #define SHADOW_SAMPLES 3          // [1 2 3 4]
 #define SHADOW_PCSS 0             // [0 1]
 #define SHADOW_DISTORTION 0.78    // [0.50 0.65 0.75 0.78 0.85 0.90]

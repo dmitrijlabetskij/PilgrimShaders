@@ -27,6 +27,8 @@ value.ENTITY_SHADOW_RANGE.0.4=80%
 value.ENTITY_SHADOW_RANGE.0.5=100%
 option.SHADOW_DISTORTION=Shadow Focus Bias
 option.SHADOW_DISTORTION.comment=Higher values concentrate shadow texels closer to the player.
+option.SCREEN_SPACE_SHADOWS=Screen-Space Shadows
+option.SCREEN_SPACE_SHADOWS.comment=Lightweight depth-buffer raymarch for crisp contact shadows and smooth distant terrain ledges at zero CPU cost.
 
 option.CLOUDS_ENABLED=Volumetric Clouds
 option.CLOUDS_ENABLED.comment=Turn off to use a fast, flat cloud layer.
@@ -53,6 +55,10 @@ option.FOG_DENSITY=Atmospheric Fog Density
 
 screen.LIGHTS=Lighting
 screen.MATERIALS=Material gloss
+option.AUTO_NORMALS=Auto Texture Relief
+option.AUTO_NORMALS.comment=Derives subtle micro-normals from vanilla texture contrast at close range (up to 24 blocks).
+option.GLOWING_ORES=Glowing Ores
+option.GLOWING_ORES.comment=Makes ore veins glow independently of scene lighting, including in dark caves and the Nether.
 screen.ORES=Ores
 screen.SOLIDS=Solid blocks
 screen.ROCKS=Terrain and bricks

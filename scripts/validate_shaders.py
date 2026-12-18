@@ -84,7 +84,9 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
     features = ["IRIS_FEATURE_CUSTOM_IMAGES", "IRIS_FEATURE_COMPUTE_SHADERS"]
     disabled = {key: "UNDEF" for key in ("COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT",
                 "ORE_GLINTS", "SOLID_GLINTS", "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE")}
-    for name in ("shadow", "shadow_solid", "deferred1", "gbuffers_terrain", "gbuffers_water", "gbuffers_entities_translucent"):
+    for name in ("shadow", "shadow_solid", "shadow_cutout", "shadow_translucent", "shadow_entities",
+                 "deferred1", "gbuffers_terrain", "gbuffers_water", "gbuffers_entities_translucent",
+                 "world-1/deferred", "world1/deferred", "world-1/gbuffers_water", "world1/gbuffers_water"):
         link(SHADERS_DIR / name, macros=features)
         link(SHADERS_DIR / name, disabled, features)
     for options in ({}, {"ROUNDED_RAIN": "UNDEF"}, {"FINE_SNOW": "UNDEF"},
@@ -94,6 +96,9 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
     link(SHADERS_DIR / "gbuffers_particles", {"RAIN_SPLASHES": "UNDEF", "CLOUDS_ENABLED": "UNDEF"})
     for distance in (24, 30, 36, 42, 48, 54, 60, 66, 72, None):
         options = {"COLOR_VIEW_DISTANCE": str(distance)} if distance else disabled
+        begin_source = tmp_dir / "begin.comp"
+        begin_source.write_text(expand_includes(SHADERS_DIR / "begin.csh", options, features))
+        run_glslang(f"Light grid clear {distance}", "-l", begin_source)
         source = tmp_dir / "deferred1.comp"
         source.write_text(expand_includes(SHADERS_DIR / "deferred1.csh", options, features))
         run_glslang(f"Light grid {distance}", "-l", source)
@@ -101,15 +106,15 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
 
     # Iris provides this macro externally. It has no #define to replace in settings.
     link(SHADERS_DIR / "shadow", macros=["MC_RENDER_STAGE_ENTITIES 12"])
-    for name in ("shadow", "gbuffers_water", "deferred2"):
+    for name in ("shadow", "shadow_cutout", "shadow_translucent", "gbuffers_water", "deferred2"):
         for options in ({}, {"ICE_THICKNESS": "UNDEF"}, {"GLASS_THICKNESS": "UNDEF"},
                         {"ICE_THICKNESS": "UNDEF", "GLASS_THICKNESS": "UNDEF"}):
             link(SHADERS_DIR / name, options, ["IRIS_FEATURE_CUSTOM_IMAGES"])
     link(SHADERS_DIR / "gbuffers_entities_translucent", macros=["FORWARD_SHADOWS"])
-    for name in ("deferred1", "gbuffers_water", "gbuffers_entities_translucent", "shadow", "composite", "final"):
+    for name in ("deferred1", "gbuffers_water", "gbuffers_entities_translucent", "shadow", "shadow_cutout", "composite", "final"):
         link(SHADERS_DIR / name, {"WEATHER_SHADOWS": "UNDEF"}, features + ["FORWARD_SHADOWS"])
     variants = [
-        {"GOD_RAYS": "UNDEF"}, {"CLOUDS_ENABLED": "UNDEF"},
+        {"GOD_RAYS": "UNDEF"}, {"CLOUDS_ENABLED": "UNDEF"}, {"SCREEN_SPACE_SHADOWS": "UNDEF"},
         {"SHADOW_SAMPLES": "1", "TONEMAP_MODE": "1"},
         {"SHADOW_SAMPLES": "2"},
         {"SHADOW_SAMPLES": "4", "CLOUDS_ENABLED": "UNDEF", "WAVE_ANIMATION": "UNDEF",
@@ -118,7 +123,7 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
     variants.extend({"SHADOW_PCSS": "1", "SHADOW_SAMPLES": str(taps)} for taps in (2, 3, 4))
     for options in variants:
         for name in ("deferred", "deferred1", "composite", "gbuffers_water", "gbuffers_entities_translucent",
-                     "gbuffers_terrain", "shadow", "final"):
+                     "gbuffers_terrain", "shadow", "shadow_solid", "shadow_cutout", "shadow_translucent", "shadow_entities", "final"):
             link(SHADERS_DIR / name, options)
 
     return len(programs) * 2 + 1
@@ -164,10 +169,11 @@ void main() {
 
     AtmosphereState atmo = buildAtmosphere(ubo.sunDir, ubo.shadowDir, ubo.rainStrength);
     vec3 viewDir = normalize(inFeetPos + wave + vec3(0.0, 0.0, 1.0));
+    mat4 shadowVP = ubo.shadowProj * ubo.shadowView;
     float sh = sampleShadowMap(
-        uShadowTex, uShadowDepthTex, ubo.shadowProj * ubo.shadowView * vec4(inFeetPos, 1.0),
+        uShadowTex, uShadowDepthTex, (shadowVP * vec4(inFeetPos, 1.0)).xyz,
         decN, dot(decN, atmo.shadowLightDir),
-        ubo.shadowProj * ubo.shadowView, 96.0, length(inFeetPos), 1024.0,
+        mat3(shadowVP), 96.0, length(inFeetPos), 1024.0,
         gl_FragCoord.xy, atmo.shadowFade, atmo.rainStrength, skyL, matId == MAT_FOLIAGE
     );
 

@@ -158,23 +158,18 @@ vec3 evalSkyGradient(vec3 viewDir, AtmosphereState atmo) {
     float belowHorizon = clamp01(-viewDir.y * 4.0);
     sky = mix(sky, atmo.horizonColor * 0.38, belowHorizon);
 
-    // Mie sun halo (stronger near sunset/horizon) - squaring avoids expensive pow() calls
+    // Smooth Henyey-Greenstein Mie sun halo (stronger near sunset/horizon)
     float sunCos = max(dot(viewDir, atmo.sunDir), 0.0);
     float sunAboveHorizon = smoothstep(-0.18, 0.12, atmo.sunDir.y);
-    float sc2 = sunCos * sunCos;
-    float sc6 = sc2 * sc2 * sc2;
-    float sc12 = sc6 * sc6;
-    float sc36 = sc12 * sc12 * sc12;
-    float mieBroad = sc6 * (0.16 + 0.55 * atmo.sunsetFactor);
-    float mieTight = sc36 * (0.32 + 0.65 * atmo.sunsetFactor);
+    float sunSep = 1.0 - sunCos;
+    float mieBroad = (sunCos / sq(1.0 + 3.5 * sunSep)) * (0.16 + 0.55 * atmo.sunsetFactor);
+    float mieTight = (sunCos / sq(1.0 + 18.0 * sunSep)) * (0.34 + 0.65 * atmo.sunsetFactor);
     sky += atmo.mieColor * (mieBroad + mieTight) * sunAboveHorizon;
 
-    // Subtle cool moon aura
+    // Smooth cool moon aura
     float moonCos = max(dot(viewDir, atmo.moonDir), 0.0);
-    float mc2 = moonCos * moonCos;
-    float mc4 = mc2 * mc2;
-    float mc16 = mc4 * mc4 * mc4 * mc4;
-    float moonAura = mc16 * 0.065 * atmo.nightFactor * (1.0 - 0.85 * atmo.rainStrength);
+    float moonSep = 1.0 - moonCos;
+    float moonAura = (moonCos / sq(1.0 + 11.0 * moonSep)) * 0.068 * atmo.nightFactor * (1.0 - 0.85 * atmo.rainStrength);
     sky += vec3(0.35, 0.52, 0.85) * moonAura;
 
     return sky;
@@ -210,7 +205,7 @@ vec2 cloudWind(float timeSec) {
 #ifdef CLOUDS_ENABLED
 const float CLOUD_BASE = 176.0;
 const float CLOUD_TOP = 244.0;
-const float CLOUD_UPPER_FADE_START = CLOUD_TOP - 12.0;
+const float CLOUD_UPPER_FADE_START = CLOUD_BASE - 16.0;
 const float CLOUD_FAR = 1560.0;
 
 float cloudViewFromAbove(float cameraY) {
@@ -258,6 +253,10 @@ vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float cutoff, vec2 lightDir, fl
         float billow = sampleValueNoise2D(rotation * p * 2.85 + vec2(5.3, 17.1)
                                          + vec2(0.90, -0.67) * h, billowFraction, billowCoefficients);
         contour += (billow - 0.5) * billowStrength;
+        if (detail > 0.05) {
+            float wisp = valueNoise2D(rotation * (p * 6.4) + vec2(29.7, 13.4) + vec2(-1.4, 1.1) * h);
+            contour += (wisp - 0.5) * (0.14 * detail * detail);
+        }
     }
     float density = smoothstep(-filterWidth, 0.19 + filterWidth, contour - cutoff) * envelope;
     if (density <= 0.002) {
@@ -269,13 +268,22 @@ vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float cutoff, vec2 lightDir, fl
         towardLight -= valueNoise2DSlope(billowFraction, billowCoefficients, rotation * lightDir)
                      * (2.85 * billowStrength);
     }
-    float light = clamp(0.28 + 0.62 * h + 0.46 * towardLight - 0.28 * density, 0.07, 0.96);
-    return vec2(density, light);
+    towardLight *= smoothstep(0.0, 0.22, density);
+    float light = clamp(0.22 + 0.68 * h + 0.44 * towardLight - 0.30 * density, 0.06, 0.96);
+    float powder = mix(0.82, 1.08, 1.0 - exp(-density * 4.5));
+    return vec2(density, clamp(light * powder, 0.06, 0.98));
+}
+
+vec3 cloudRadiance(float light, float forwardScatter, float opacity, AtmosphereState atmo) {
+    float neutralLift = mix(0.12, 0.34, atmo.dayFactor);
+    vec3 ambient = atmo.ambientSkyColor * mix(0.82, 0.94, atmo.dayFactor)
+                 + vec3(luminance(atmo.ambientSkyColor) * neutralLift);
+    float coreAO = mix(1.0, mix(0.56, 0.78, atmo.dayFactor), opacity);
+    return ambient * coreAO + atmo.directLightColor * (light * 0.90 + forwardScatter * (0.35 + 0.65 * light));
 }
 
 vec3 cloudRadiance(float light, float forwardScatter, AtmosphereState atmo) {
-    vec3 ambient = atmo.ambientSkyColor * 0.92 + vec3(luminance(atmo.ambientSkyColor) * 0.38);
-    return ambient + atmo.directLightColor * (light * (0.90 + forwardScatter * 0.30));
+    return cloudRadiance(light, forwardScatter, 0.5, atmo);
 }
 #else
 const float SIMPLE_CLOUD_FAR = 1280.0;
@@ -308,45 +316,44 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
 #ifndef CLOUDS_ENABLED
     return vec4(0.0);
 #else
-    // Keep the near steps anchored at the entry plane. March the remaining
-    // distance with three coarse probes, even if the ray began inside the layer.
     const float DETAIL_FADE_START = 140.0;
     const float DISTANT_START = 400.0;
-    const int NEAR_STEPS = 15; // Geometric step growth covers the first 400 blocks.
-    const int DISTANT_STEPS = 3;
-    int distantStepsLeft = DISTANT_STEPS;
-    float stride = 8.0;
+    const int STEPS = 16;
+    const float invSteps = 1.0 / 16.0;
+    float pathLen = interval.y - interval.x;
+    float inLayerHeight = smoothstep(CLOUD_BASE - 48.0, CLOUD_BASE - 4.0, cameraPos.y)
+                        * (1.0 - smoothstep(CLOUD_TOP + 4.0, CLOUD_TOP + 48.0, cameraPos.y));
+    float geomBlend = inLayerHeight * smoothstep(140.0, 320.0, pathLen);
     float cutoff = mix(0.55, 0.35, atmo.rainStrength);
     float extinction = mix(0.060, 0.095, atmo.rainStrength);
-    float overhead = cloudViewFromAbove(cameraPos.y) * float(viewDir.y < 0.0);
+    float overhead = cloudViewFromAbove(cameraPos.y) * smoothstep(0.02, -0.18, viewDir.y);
     float elevation = abs(viewDir.y);
     float pixelSlope = pixelAngle / max(elevation, 0.10);
-    float grazing = 1.0 - smoothstep(0.04, 0.13, elevation);
+    float grazing = 1.0 - smoothstep(0.0, 0.22, elevation);
     vec2 wind = cloudWind(timeSec);
     float directLight = 0.0;
     float transmittance = 1.0;
+    float geomOffset = 0.0;
+    float stride = 12.0;
     float segmentStart = interval.x;
-    for (int i = 0; i < NEAR_STEPS + DISTANT_STEPS && segmentStart < interval.y; ++i) {
-        bool distant = segmentStart >= DISTANT_START;
-        float segmentEnd;
-        if (distant) {
-            segmentEnd = distantStepsLeft == 1 ? interval.y
-                       : mix(segmentStart, interval.y, 1.0 / float(distantStepsLeft));
-            --distantStepsLeft;
-        } else {
-            segmentEnd = min(interval.y, min(segmentStart + stride, DISTANT_START));
-            stride *= 1.17;
-        }
-
+    for (int i = 0; i < STEPS && segmentStart < interval.y; ++i) {
+        geomOffset += stride;
+        stride *= 1.23;
+        float endUniform = interval.x + pathLen * (float(i + 1) * invSteps);
+        float endGeom = (i == STEPS - 1) ? interval.y : min(interval.x + geomOffset, interval.y);
+        float segmentEnd = mix(endUniform, endGeom, geomBlend);
         float segmentLength = segmentEnd - segmentStart;
-        // A small screen-stable offset breaks up aligned bands without temporal noise.
-        float jitterDistance = 0.18 * jitter * min(segmentLength, 40.0)
-                             * smoothstep(8.0, 50.0, segmentLength);
-        float distanceAlongRay = segmentStart + 0.5 * segmentLength + jitterDistance;
+        if (segmentLength <= 1e-4) {
+            break;
+        }
+        float jitterUniform = segmentLength * (1.0 - 0.35 * smoothstep(70.0, 180.0, segmentLength));
+        float jitterGeom = min(segmentLength * 0.55, 36.0);
+        float jitterSpan = mix(jitterUniform, jitterGeom, geomBlend);
+        float distanceAlongRay = segmentStart + 0.5 * segmentLength + jitter * jitterSpan;
         segmentStart = segmentEnd;
 
         // Fade unresolved far structure into the atmospheric horizon.
-        float grazingFade = 1.0 - grazing * smoothstep(240.0, 530.0, distanceAlongRay);
+        float grazingFade = 1.0 - grazing * smoothstep(420.0, 820.0, distanceAlongRay);
         float coverage = 1.0 - smoothstep(70.0, 200.0, segmentLength);
         if (coverage * grazingFade <= 0.001) {
             continue;
@@ -379,8 +386,12 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
         return vec4(0.0);
     }
     float visibility = 1.0 - smoothstep(720.0, CLOUD_FAR, interval.x);
-    float forwardScatter = sq(sq(clamp01(dot(viewDir, atmo.shadowLightDir))));
-    vec3 radiance = cloudRadiance(directLight / opacity, forwardScatter, atmo);
+    float c1 = clamp01(dot(viewDir, atmo.shadowLightDir));
+    float c2 = c1 * c1;
+    float c4 = c2 * c2;
+    float c16 = c4 * c4 * c4 * c4;
+    float forwardScatter = (c4 * 0.24 + c16 * 1.15) * mix(0.28, 1.35, 1.0 - opacity) * (1.0 - 0.70 * atmo.rainStrength);
+    vec3 radiance = cloudRadiance(directLight / opacity, forwardScatter, opacity, atmo);
     vec3 color = mix(atmo.horizonColor, radiance, visibility);
     return vec4(color, opacity * visibility * mix(0.93, 1.0, max(overhead, atmo.rainStrength)));
 #endif

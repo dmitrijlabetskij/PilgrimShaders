@@ -28,6 +28,14 @@ struct LightingInputs {
 
 #ifdef DEFERRED_LIGHTING
 #include "/lib/glints.glsl"
+#ifdef GLOWING_ORES
+vec3 oreSelfEmission(vec3 albedo) {
+    float peak = max(albedo.r, max(albedo.g, albedo.b));
+    vec3 chroma = albedo / max(peak, 0.04);
+    float luma = max(luminance(albedo), 0.22);
+    return mix(albedo, chroma * luma, 0.45) * 1.15;
+}
+#endif
 #endif
 
 vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) {
@@ -154,7 +162,31 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
 
     vec3 color = inData.albedoLinear * totalLight;
 #ifdef DEFERRED_LIGHTING
-    if (inData.matId == MAT_GLINT) color += reflectedGlint(inData, direct, L, placed, held);
+    if (inData.matId == MAT_GLINT) {
+        color += reflectedGlint(inData, direct, L, placed, held);
+#ifdef GLOWING_ORES
+        if (inData.gloss.y >= 2.0 && inData.gloss.z >= 32.0) {
+            color += oreSelfEmission(inData.albedoLinear);
+        }
+#endif
+        if (inData.gloss.y == 1.0 && inData.gloss.z >= 32.0) {
+            bool isBlueIce = (int(inData.gloss.z) & 16) != 0;
+            vec3 sssTint = isBlueIce ? vec3(0.20, 0.56, 1.00) : vec3(0.46, 0.78, 1.00);
+            float wrapNdotL = clamp01((dot(N, L) + 0.50) / 1.50);
+            float backScatter = pow(clamp01(dot(-V, -L)), 3.0);
+            float sssStrength = isBlueIce ? 0.22 : 0.34;
+            vec3 sss = atmo.directLightColor * ((backScatter * 0.65 + wrapNdotL * 0.35) * shadow * sssStrength)
+                     + atmo.ambientSkyColor * (skyVis * (isBlueIce ? 0.08 : 0.12))
+                     + placed * (isBlueIce ? 0.14 : 0.22);
+            color += sss * sssTint;
+
+            float fresnel = fresnelSchlick(clamp01(dot(N, V)), 0.04);
+            vec3 reflDir = reflect(inData.viewDir, N);
+            reflDir.y = max(reflDir.y, 0.02);
+            vec3 skyRefl = evalSkyGradient(reflDir, atmo) * diffuseSkylightVisibility(inData.skyLight);
+            color += skyRefl * (fresnel * inData.gloss.x * (isBlueIce ? 1.05 : 0.75));
+        }
+    }
 #endif
 
     // Specular highlight for metallic/gem/ice surfaces or outdoor rain-wet tops
@@ -238,7 +270,14 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
     }
     vec3 color = inData.albedoLinear * totalLight;
 #ifdef DEFERRED_LIGHTING
-    if (inData.matId == MAT_GLINT) color += reflectedGlint(inData, vec3(0.0), N, placed, held);
+    if (inData.matId == MAT_GLINT) {
+        color += reflectedGlint(inData, vec3(0.0), N, placed, held);
+#ifdef GLOWING_ORES
+        if (inData.gloss.y >= 2.0 && inData.gloss.z >= 32.0) {
+            color += oreSelfEmission(inData.albedoLinear);
+        }
+#endif
+    }
 #endif
 
     if (inData.matId == MAT_EMISSIVE) {

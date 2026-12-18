@@ -37,10 +37,16 @@ flat out vec4 vAtmoAmbSky;
 flat out vec3 vAtmoAmbGround;
 flat out vec3 vAtmoSunDir;
 flat out vec3 vAtmoShadowDir;
-flat out vec4 vShadowC0;
-flat out vec4 vShadowC1;
-flat out vec4 vShadowC2;
-flat out vec4 vShadowC3;
+out vec3 vShadowRay;
+flat out vec3 vShadowOrigin;
+flat out vec3 vShadowC0;
+flat out vec3 vShadowC1;
+flat out vec3 vShadowC2;
+#ifdef SCREEN_SPACE_SHADOWS
+out vec2 vViewRayXY;
+flat out vec2 vProjScale;
+flat out vec3 vLightViewDir;
+#endif
 #endif
 
 uniform float frameTimeCounter;
@@ -75,10 +81,16 @@ void main() {
     vAtmoSunDir    = atmo.sunDir;
     vAtmoShadowDir = atmo.shadowLightDir;
     mat4 shadowVP = shadowProjection * shadowModelView;
-    vShadowC0 = shadowVP[0];
-    vShadowC1 = shadowVP[1];
-    vShadowC2 = shadowVP[2];
-    vShadowC3 = shadowVP[3];
+    vShadowRay = mat3(shadowVP) * vWorldRay;
+    vShadowOrigin = (shadowVP * vec4(vCameraOffset, 1.0)).xyz;
+    vShadowC0 = shadowVP[0].xyz;
+    vShadowC1 = shadowVP[1].xyz;
+    vShadowC2 = shadowVP[2].xyz;
+#ifdef SCREEN_SPACE_SHADOWS
+    vViewRayXY = viewRay.xy;
+    vProjScale = vec2(1.0 / gbufferProjectionInverse[0][0], 1.0 / gbufferProjectionInverse[1][1]);
+    vLightViewDir = safeNormalize(shadowLightPosition, vec3(0.0, 1.0, 0.0));
+#endif
 #endif
 
     gl_Position = clipPos;
@@ -86,13 +98,15 @@ void main() {
 
 #elif defined(FRAGMENT_SHADER)
 
-/* const int colortex0Format = R11F_G11F_B10F; */
-/* const int colortex1Format = RGBA8; */
+/*
+const int colortex0Format = RGBA16F;
+const int colortex1Format = RGBA8;
+*/
 const bool colortex0Clear = true;
 const bool colortex1Clear = true;
 const bool colortex0MipmapEnabled = false;
 const bool colortex1MipmapEnabled = false;
-const float shadowDistanceRenderMul = 2.0;
+const float shadowDistanceRenderMul = 1.25;
 // Iris multiplies the terrain caster range by this factor before submitting entities.
 // The shadow fragment shader still applies the existing 64-block spherical limit.
 const float entityShadowDistanceMul = ENTITY_SHADOW_RANGE;
@@ -128,14 +142,55 @@ flat in vec4 vAtmoAmbSky;
 flat in vec3 vAtmoAmbGround;
 flat in vec3 vAtmoSunDir;
 flat in vec3 vAtmoShadowDir;
-flat in vec4 vShadowC0;
-flat in vec4 vShadowC1;
-flat in vec4 vShadowC2;
-flat in vec4 vShadowC3;
+in vec3 vShadowRay;
+flat in vec3 vShadowOrigin;
+flat in vec3 vShadowC0;
+flat in vec3 vShadowC1;
+flat in vec3 vShadowC2;
+#ifdef SCREEN_SPACE_SHADOWS
+in vec2 vViewRayXY;
+flat in vec2 vProjScale;
+flat in vec3 vLightViewDir;
+#endif
 #endif
 
 /* RENDERTARGETS: 0 */
 layout(location = 0) out vec4 outColor0;
+
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END) && defined(SCREEN_SPACE_SHADOWS)
+float sampleScreenSpaceShadow(float linearZ, float viewDist, vec2 fragCoord) {
+    vec3 viewPos = vec3(vViewRayXY * linearZ, -linearZ);
+    float rayLen = clamp(viewDist * 0.065, 0.55, 16.0);
+    float maxThickness = clamp(rayLen * 0.45, 0.35, 2.5);
+    const int SSS_STEPS = 12;
+    float bias = max(0.045, linearZ * 0.0045);
+    float jitter = ign(fragCoord + vec2(17.0, 31.0));
+    const float invSteps = 1.0 / float(SSS_STEPS);
+
+    for (int i = 0; i < SSS_STEPS; ++i) {
+        float u = (float(i) + jitter) * invSteps;
+        float t = u * (0.35 + 0.65 * u);
+        vec3 p = viewPos + vLightViewDir * (t * rayLen);
+        if (p.z >= -0.05) {
+            break;
+        }
+        vec2 uv = (p.xy * vProjScale) / (-p.z) * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+            break;
+        }
+        float sampleDepth = textureLod(depthtex0, uv, 0.0).r;
+        if (sampleDepth < 0.999999) {
+            float sampleLinearZ = 1.0 / max(vDepthCoeff.x * sampleDepth + vDepthCoeff.y, 1e-6);
+            float diff = (-p.z) - sampleLinearZ;
+            if (diff > bias && diff < maxThickness) {
+                float edgeFade = smoothstep(0.0, 0.04, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+                return 1.0 - edgeFade;
+            }
+        }
+    }
+    return 1.0;
+}
+#endif
 
 void writeOpaqueScene(vec3 color) {
     vec3 hdrColor = max(color, vec3(0.0));
@@ -157,7 +212,6 @@ void main() {
     if (depth >= 0.999999) {
         vec3 viewDir = safeNormalize(vWorldRay, vec3(0.0, 1.0, 0.0));
         vec3 skyColor;
-        float skyDither = ignCentered(gl_FragCoord.xy);
 #if defined(DIMENSION_NETHER)
         skyColor = getNetherFogAndSkyColor(fogColor);
 #elif defined(DIMENSION_END)
@@ -170,7 +224,6 @@ void main() {
         } else if (isEyeInWater == 3) {
             skyColor = vec3(0.65, 0.78, 0.90);
         } else {
-            skyDither *= skyDitherWeight(viewDir, atmo);
             skyColor = evalOverworldSky(viewDir, atmo, frameTimeCounter, getCelestialProjection());
 #ifdef CLOUDS_ENABLED
             skyColor = compositeClouds(skyColor);
@@ -181,8 +234,6 @@ void main() {
 #endif
         float blindSky = clamp01(max(blindness, darknessFactor));
         skyColor *= (1.0 - blindSky);
-        // Micro-dither breaks 5-bit blue mantissa stepping in R11F_G11F_B10F sky gradients
-        skyColor *= 1.0 + skyDither * (1.0 / 64.0);
 #ifdef CLOUD_IMMERSION
         skyColor = mix(skyColor, vCloudFog.rgb, cloudOpacity(viewDir, 64.0));
 #endif
@@ -202,10 +253,10 @@ void main() {
     vec4 gbuf1 = texelFetch(colortex1, texel, 0);
 
     vec3 worldNormal;
-    float skyLight;
+    float skyLight = clamp01(gbuf1.b);
     float blockLight;
     int matId;
-    unpackGbufferData(gbuf1, worldNormal, skyLight, blockLight, matId);
+    unpackBlockLightAndMat(gbuf1.a, blockLight, matId);
 
     LightingInputs lin;
     lin.gloss = vec3(0.0);
@@ -215,6 +266,8 @@ void main() {
         worldNormal = vec3(0.0);
         worldNormal[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
         lin.gloss = vec3(sq(float(code.x & 31) / 31.0), float(code.y >> 6), float(code.y & 63));
+    } else {
+        worldNormal = octDecode(gbuf1.rg);
     }
     lin.albedoLinear = albedoLinear;
     lin.worldNormal = worldNormal;
@@ -241,25 +294,33 @@ void main() {
     if (skyLight <= DIRECT_SKYLIGHT_MIN || matId == MAT_HAND) {
         lin.shadowFactor = (matId == MAT_HAND) ? smoothstep(0.40, 0.95, skyLight) : 0.0;
     } else {
-        mat4 shadowVP = mat4(vShadowC0, vShadowC1, vShadowC2, vShadowC3);
         float NdotL = dot(worldNormal, atmo.shadowLightDir);
         bool isFoliage = isFoliageMaterial(matId);
-        vec4 shadowClip = shadowVP * vec4(feetPos, 1.0);
-        lin.shadowFactor = sampleShadowMap(
-            shadowtex0,
-            shadowtex1,
-            shadowClip,
-            worldNormal,
-            NdotL,
-            shadowVP,
-            shadowDistance, viewDist,
-            float(shadowMapResolution),
-            gl_FragCoord.xy,
-            atmo.shadowFade,
-            atmo.rainStrength,
-            skyLight,
-            isFoliage
-        );
+        if (atmo.shadowFade <= 0.001 || (!isFoliage && NdotL <= 0.0)) {
+            lin.shadowFactor = 0.0;
+        } else {
+            vec3 shadowClip = vShadowRay * linearZ + vShadowOrigin;
+            lin.shadowFactor = sampleShadowMap(
+                shadowtex0,
+                shadowtex1,
+                shadowClip,
+                worldNormal,
+                NdotL,
+                mat3(vShadowC0, vShadowC1, vShadowC2),
+                shadowDistance, viewDist,
+                float(shadowMapResolution),
+                gl_FragCoord.xy,
+                atmo.shadowFade,
+                atmo.rainStrength,
+                skyLight,
+                isFoliage
+            );
+        }
+#ifdef SCREEN_SPACE_SHADOWS
+        if (!isFoliage && lin.shadowFactor > 0.01 && matId != MAT_EMISSIVE && matId != MAT_LAVA) {
+            lin.shadowFactor *= sampleScreenSpaceShadow(linearZ, viewDist, gl_FragCoord.xy);
+        }
+#endif
 
         float rangeRatio = viewDist / shadowDistance;
         if (matId != MAT_EMISSIVE && matId != MAT_LAVA && rangeRatio > SHADOW_FADE_START) {
@@ -291,7 +352,6 @@ void main() {
     }
 #endif
 
-    lit *= 1.0 + ignCentered(gl_FragCoord.xy) * (1.0 / 64.0);
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     lit = cloudSurface(lit, viewDir, viewDist, atmo);
 #endif

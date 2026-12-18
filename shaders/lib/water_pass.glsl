@@ -65,10 +65,10 @@ flat out vec4 vAtmoAmbSky;
 flat out vec3 vAtmoAmbGround;
 flat out vec3 vAtmoSunDir;
 flat out vec3 vAtmoShadowDir;
-flat out vec4 vShadowC0;
-flat out vec4 vShadowC1;
-flat out vec4 vShadowC2;
-flat out vec4 vShadowC3;
+out vec3 vShadowClip;
+flat out vec3 vShadowC0;
+flat out vec3 vShadowC1;
+flat out vec3 vShadowC2;
 #endif
 
 uniform int isEyeInWater;
@@ -120,10 +120,10 @@ void main() {
     vAtmoShadowDir = atmo.shadowLightDir;
 
     mat4 shadowVP = shadowProjection * shadowModelView;
-    vShadowC0 = shadowVP[0];
-    vShadowC1 = shadowVP[1];
-    vShadowC2 = shadowVP[2];
-    vShadowC3 = shadowVP[3];
+    vShadowClip = (shadowVP * vec4(feetPos, 1.0)).xyz;
+    vShadowC0 = shadowVP[0].xyz;
+    vShadowC1 = shadowVP[1].xyz;
+    vShadowC2 = shadowVP[2].xyz;
 #endif
     gl_Position = projectionMatrix * viewPos;
 }
@@ -175,10 +175,10 @@ flat in vec4 vAtmoAmbSky;
 flat in vec3 vAtmoAmbGround;
 flat in vec3 vAtmoSunDir;
 flat in vec3 vAtmoShadowDir;
-flat in vec4 vShadowC0;
-flat in vec4 vShadowC1;
-flat in vec4 vShadowC2;
-flat in vec4 vShadowC3;
+in vec3 vShadowClip;
+flat in vec3 vShadowC0;
+flat in vec3 vShadowC1;
+flat in vec3 vShadowC2;
 #endif
 
 /* RENDERTARGETS: 0 */
@@ -199,8 +199,13 @@ vec4 composeTranslucent(vec3 color, float alpha, float iceWeight) {
 }
 
 #ifdef READ_BOUNDARIES
-uint readVolumeFaces(ivec3 cell, uint material) {
-    uint entry = (imageLoad(boundaryImage, volumeFaceTexel(cell)).r >> volumeFaceShift(cell)) & 255u;
+uint readVolumeFacesCached(ivec3 cell, uint material, inout ivec3 cachedTexel, inout uint cachedWord) {
+    ivec3 texel = volumeFaceTexel(cell);
+    if (texel != cachedTexel) {
+        cachedTexel = texel;
+        cachedWord = imageLoad(boundaryImage, texel).r;
+    }
+    uint entry = (cachedWord >> volumeFaceShift(cell)) & 255u;
     return (entry >> 6u) == material ? (entry & 63u) : 0u;
 }
 
@@ -211,7 +216,7 @@ float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint mat
     float weight = 1.0 - smoothstep(VOLUME_NEAR, VOLUME_FAR, viewDist);
 #ifdef TRACE_ICE
     if (material == VOLUME_ICE) {
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(colortex4, 0));
+        vec2 uv = gl_FragCoord.xy / vec2(viewWidth, viewHeight);
         if ((imageLoad(boundaryImage, ICE_MASK).r & iceTile(uv)) == 0u) return singleBlockPath;
         iceWeight = weight;
     }
@@ -227,7 +232,10 @@ float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint mat
         return singleBlockPath;
     }
     int entryAxis = volumeMajorAxis(baseNormal);
-    uint faces = readVolumeFaces(cell, material);
+    ivec3 cachedTexel = volumeFaceTexel(cell);
+    uint cachedWord = imageLoad(boundaryImage, cachedTexel).r;
+    uint entryByte = (cachedWord >> volumeFaceShift(cell)) & 255u;
+    uint faces = (entryByte >> 6u) == material ? (entryByte & 63u) : 0u;
     if ((faces & volumeFaceBit(entryAxis, baseNormal[entryAxis] > 0.0)) == 0u) {
         return singleBlockPath;
     }
@@ -284,7 +292,7 @@ float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint mat
         if (!volumeGridContains(cell)) {
             break;
         }
-        faces = readVolumeFaces(cell, material);
+        faces = readVolumeFacesCached(cell, material, cachedTexel, cachedWord);
         if ((faces & volumeFaceBit(axis, !positive[axis])) != 0u) {
             if (material != VOLUME_ICE) break;
             // A new entry starts a separate interval. If the preceding
@@ -309,6 +317,48 @@ float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint mat
     return mix(singleBlockPath, min(pathLength + 0.004, VOLUME_MAX_PATH), weight);
 }
 #endif
+
+// Refracted 3D interior parallax and glacial fractures for regular translucent ice.
+void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 feetPos,
+                              vec3 viewDir, vec3 n, float viewDist, float thickness) {
+    if (viewDist >= 50.0 || viewDist < 1e-4) {
+        return;
+    }
+    vec3 refracted = refract(viewDir, n, 0.7634);
+    if (dot(refracted, refracted) < 1e-4) {
+        refracted = viewDir;
+    }
+    ivec3 camCell = ivec3(floor(cameraPosition));
+    vec3 localBase = feetPos + fract(cameraPosition);
+    const float depths[3] = float[3](0.16, 0.40, 0.72);
+    vec3 absorb = vec3(1.10, 0.65, 0.40);
+    vec3 deepTint = vec3(0.24, 0.52, 0.74);
+    vec3 crackTint = vec3(0.76, 0.93, 1.00);
+
+    vec3 accum = vec3(0.0);
+    float transmittance = 1.0;
+    float crackDensity = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        float d = depths[k];
+        float depthMask = smoothstep(d - 0.15, d + 0.15, thickness);
+        vec3 sp = localBase + refracted * d;
+        float n1 = valueNoise3DWorld(camCell * 2 + ivec3(0, k * 4, k * 2), sp * 2.0);
+        float ridge = 1.0 - abs(n1 * 2.0 - 1.0);
+        float crack = ridge * ridge * ridge * ridge;
+        float pocket = valueNoise3DWorld(camCell + ivec3(k * 5, 1, 3), sp);
+        float layerOpacity = clamp(0.12 + 0.54 * crack + 0.12 * pocket, 0.0, 0.84) * depthMask;
+        vec3 layerColor = mix(deepTint, crackTint, clamp01(crack * 1.2 + pocket * 0.25)) * exp(-absorb * d);
+        accum += transmittance * layerOpacity * layerColor;
+        crackDensity += transmittance * crack * (1.0 - 0.25 * float(k)) * depthMask;
+        transmittance *= 1.0 - layerOpacity;
+    }
+    vec3 interior = accum + transmittance * deepTint * exp(-absorb * 1.15);
+    float nearFade = 1.0 - smoothstep(28.0, 50.0, viewDist);
+    float grazing = pow(1.0 - clamp01(dot(n, -viewDir)), 3.0);
+    float blend = 0.44 * (1.0 - 0.45 * grazing) * nearFade;
+    albedoLinear = mix(albedoLinear, interior, blend);
+    alpha = clamp01(alpha + crackDensity * 0.24 * (1.0 - alpha) * nearFade);
+}
 
 void main() {
     float viewDist = length(vFeetPos);
@@ -388,6 +438,7 @@ void main() {
 #endif
         float extinction = mix(0.55, 1.10, glassAlpha);
         glassAlpha = 1.0 - exp(-extinction * max(thickness, 0.55));
+        applyTranslucentIceDepth(albedoLinear, glassAlpha, vFeetPos, viewDir, baseNormal, viewDist, thickness);
     }
 #ifdef TRACE_GLASS
     if ((vBlockId == BLOCK_STAINED_GLASS || vBlockId == BLOCK_TINTED_GLASS)
@@ -431,16 +482,15 @@ void main() {
     );
     // Both water and glass mask out direct light below this skylight level.
     float shadowFactor = 0.0;
-    if (vLm.y > DIRECT_SKYLIGHT_MIN) {
-        mat4 shadowVP = mat4(vShadowC0, vShadowC1, vShadowC2, vShadowC3);
-
+    float NdotL = dot(baseNormal, atmo.shadowLightDir);
+    if (vLm.y > DIRECT_SKYLIGHT_MIN && atmo.shadowFade > 0.001 && NdotL > 0.0) {
         shadowFactor = sampleShadowMap(
             shadowtex0,
             shadowtex1,
-            shadowVP * vec4(vFeetPos, 1.0),
+            vShadowClip,
             baseNormal,
-            dot(baseNormal, atmo.shadowLightDir),
-            shadowVP,
+            NdotL,
+            mat3(vShadowC0, vShadowC1, vShadowC2),
             shadowDistance, viewDist,
             float(shadowMapResolution),
             gl_FragCoord.xy,

@@ -40,6 +40,6 @@ pack: validate
 	zip -r $(PACK_ZIP) shaders -x "shaders/src/*" "shaders/compiled/*"
 
 clean:
-	rm -rf $(OUT_DIR) $(DIST_DIR)
+	rm -rf $(OUT_DIR) $(PACK_ZIP)
 
 .PHONY: all validate spirv pack clean

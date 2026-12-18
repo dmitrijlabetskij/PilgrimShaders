@@ -17,6 +17,7 @@
 #if defined(VERTEX_SHADER)
 #ifdef RESOLVE_RAYS
 flat out int vAirRaysActive;
+flat out vec3 vSunDir;
 #endif
 
 in vec3 vaPosition;
@@ -94,6 +95,7 @@ void main() {
 #endif
 #ifdef RESOLVE_RAYS
     vec3 sunWorld = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    vSunDir = sunWorld;
     vAirRaysActive = int(sunPosition.z < 0.0 && sunWorld.y > -0.04
                          && weatherSunDetail(rainStrength) > 0.0);
 #endif
@@ -283,7 +285,9 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
 
 #ifdef RAY_PASS
 /* RENDERTARGETS: 6 */
-/* const int colortex6Format = R11F_G11F_B10F; */
+/*
+const int colortex6Format = R11F_G11F_B10F;
+*/
 const bool colortex6Clear = false;
 layout(location = 0) out vec4 outRays;
 void main() {
@@ -293,11 +297,14 @@ void main() {
 #else
 #ifdef RESOLVE_RAYS
 flat in int vAirRaysActive;
+flat in vec3 vSunDir;
 uniform sampler2D colortex6;
 uniform sampler2D depthtex1;
 
-vec3 resolveSunRays(vec2 uv) {
-    if (isEyeInWater == 0 && vAirRaysActive == 0) return vec3(0.0);
+vec3 resolveSunRays(vec2 uv, float rayLen) {
+    if (isEyeInWater == 0 && (vAirRaysActive == 0 || dot(vWorldRay, vSunDir) <= 0.14 * rayLen)) {
+        return vec3(0.0);
+    }
     if (isEyeInWater != 0)
         return textureLod(colortex6, uv, 0.0).rgb;
 
@@ -322,15 +329,18 @@ void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
 #ifdef RESOLVE_RAYS
-    vec2 uv = gl_FragCoord.xy / vec2(textureSize(colortex0, 0));
-    vec3 rays = resolveSunRays(uv);
-    // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
-    if (any(greaterThan(rays, vec3(0.0)))) {
-        bool underwater = isEyeInWater == 1;
-        float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
-        float distanceToScene = rayDistanceFromDepth(depth, length(vWorldRay));
-        hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
-                                       : smoothstep(1.5, 20.0, distanceToScene));
+    if (isEyeInWater != 0 || vAirRaysActive != 0) {
+        float rayLen = length(vWorldRay);
+        vec2 uv = gl_FragCoord.xy / vec2(textureSize(colortex0, 0));
+        vec3 rays = resolveSunRays(uv, rayLen);
+        // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
+        if (any(greaterThan(rays, vec3(0.0)))) {
+            bool underwater = isEyeInWater == 1;
+            float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
+            float distanceToScene = rayDistanceFromDepth(depth, rayLen);
+            hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
+                                           : smoothstep(1.5, 20.0, distanceToScene));
+        }
     }
 #endif
     vec3 finalSrgb = applyGradingAndTonemap(hdrColor, gl_FragCoord.xy);
