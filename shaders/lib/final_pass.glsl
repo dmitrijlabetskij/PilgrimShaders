@@ -14,8 +14,10 @@
 #endif
 #endif
 
-#if defined(FXAA) && !defined(RAY_PASS)
+#ifdef FXAA
+#ifndef RAY_PASS
 #define USE_FXAA
+#endif
 #endif
 
 #if defined(VERTEX_SHADER)

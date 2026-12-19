@@ -9,6 +9,8 @@ bool isVein(int blockId, vec3 c) {
         case 10106: return c.b - max(c.r, c.g) > 0.13 && c.b > 0.32;
         case 10107: return c.g > 0.45 && c.b > 0.38 && c.r - c.g < 0.22;
         case 10108: return max(c.r, max(c.g, c.b)) < 0.22;
+        case 10122: return c.r > 0.36 && c.g > 0.24 && c.r - c.b > 0.06;
+        case 10123: return c.r > 0.64 && c.g > 0.24;
         default: return false;
     }
 }
@@ -23,7 +25,7 @@ vec2 grainGloss(float value, float low, float high, float coverage, float grain,
 // Strength and sharpness. Use the unshaded atlas color for the vein mask.
 vec2 materialGloss(int id, vec3 c, float grain) {
     if (id == 10109) id = 10105;
-    if (id < 10110 && !isVein(id, c)) return vec2(0.0);
+    if ((id < 10110 || id == 10122) && !isVein(id, c)) return vec2(0.0);
     switch (id) {
 #ifdef ORE_GLINTS
         case 10100: return vec2(0.3 * GLOSS_ORE_IRON, 2.0);
@@ -35,6 +37,7 @@ vec2 materialGloss(int id, vec3 c, float grain) {
         case 10106: return vec2(0.3 * GLOSS_ORE_LAPIS, 2.0);
         case 10107: return vec2(0.3 * GLOSS_ORE_QUARTZ, 2.0);
         case 10108: return vec2(0.09 * GLOSS_ORE_COAL, 0.0);
+        case 10122: return vec2(0.30 * GLOSS_NETHERITE, 2.0);
 #endif
 #ifdef SOLID_GLINTS
         case 10110: return vec2(0.3 * GLOSS_IRON, 2.0);

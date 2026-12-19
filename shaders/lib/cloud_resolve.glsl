@@ -14,6 +14,14 @@ vec4 cameraCloudFog(AtmosphereState atmo) {
         return vec4(0.0);
     vec2 cloud = sampleCloudVolume(cameraPosition, cloudWind(frameTimeCounter),
                                    mix(0.55, 0.35, rainStrength), atmo.shadowLightDir.xz, 1.0, 0.0);
+#ifdef USE_CLOUD_GRID
+    float clearance = min(
+        sampleCloudField(cameraPosition, cameraPosition).a,
+        sampleCloudField(cameraPosition + vec3(0.0, 1.0, 0.0), cameraPosition).a
+    );
+    if (clearance <= 0.01) return vec4(0.0);
+    cloud.x *= clearance;
+#endif
     float layerFade = smoothstep(CLOUD_BASE - 8.0, CLOUD_BASE + 16.0, cameraPosition.y)
                     * (1.0 - smoothstep(CLOUD_TOP - 16.0, CLOUD_TOP + 8.0, cameraPosition.y));
     float extinction = smoothstep(0.02, 0.78, cloud.x) * mix(0.050, 0.079, rainStrength) * layerFade;
@@ -57,22 +65,33 @@ vec3 cloudSurface(vec3 color, vec3 viewDir, float viewDist, AtmosphereState atmo
     vec2 interval;
     if (intersectCloudLayer(viewDir, cameraPosition.y, interval) && interval.x < viewDist) {
         float visibility = 1.0 - clamp01(max(blindness, darknessFactor));
-        vec4 fullCloud = readCloud();
-        vec4 cloud = fullCloud;
-        if (cloud.a > 0.0) {
-            if (viewDist < interval.y) {
-                float fraction = clamp01((viewDist - interval.x) / max(interval.y - interval.x, 1e-4));
-                float opacity = 1.0 - pow(max(1.0 - cloud.a, 0.001), fraction);
-                cloud *= opacity / cloud.a;
+        vec4 fullCloud = vec4(0.0);
+        bool hasFullCloud = false;
+        if (viewDist < interval.y) {
+            const int steps = 8;
+            float pixelAngle = 2.0 / max(viewHeight, 1.0);
+            vec4 seg = evalProceduralClouds(
+                viewDir, cameraPosition, atmo, frameTimeCounter,
+                pixelAngle, ignCentered(gl_FragCoord.xy), vec2(interval.x, viewDist), steps
+            );
+            if (seg.a > 0.0) {
+                appliedCloudAlpha = seg.a * visibility;
+                color = mix(color, seg.rgb, appliedCloudAlpha);
             }
-            appliedCloudAlpha = cloud.a * visibility;
-            color = color * (1.0 - appliedCloudAlpha) + cloud.rgb * visibility;
+        } else {
+            fullCloud = readCloud();
+            hasFullCloud = true;
+            if (fullCloud.a > 0.0) {
+                appliedCloudAlpha = fullCloud.a * visibility;
+                color = color * (1.0 - appliedCloudAlpha) + fullCloud.rgb * visibility;
+            }
         }
         if (cameraPosition.y > CLOUD_BASE - 24.0) {
             float horizontalDistance = length(viewDir.xz) * viewDist;
             float border = smoothstep(0.69, 0.93, horizontalDistance / max(far, 32.0))
                          * smoothstep(CLOUD_BASE - 24.0, CLOUD_BASE + 16.0, cameraPosition.y);
             if (border > 0.0) {
+                if (!hasFullCloud) fullCloud = readCloud();
                 vec3 sky = evalOverworldSky(viewDir, atmo, frameTimeCounter, getCelestialProjection());
                 sky = sky * (1.0 - fullCloud.a) + fullCloud.rgb;
                 color = mix(color, sky * visibility, border);

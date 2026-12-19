@@ -131,7 +131,7 @@ vec4 shadeOverworldWater(
             reflDir = normalize(reflDir);
         }
         celestialProjection.forward = reflect(celestialProjection.forward, N);
-        reflColor = evalWaterReflectionSky(reflDir, cameraPos, atmo, timeSec, celestialProjection) * skyVis;
+        reflColor = evalWaterReflectionSky(reflDir, cameraPos + feetPos, atmo, timeSec, celestialProjection) * skyVis;
         // Soften the blue sky cast while keeping cloud and sun highlights.
         vec3 reflectionTint = mix(vec3(1.0), mediumTint, 0.40);
         reflColor = mix(reflColor, luminance(reflColor) * reflectionTint, 0.72);

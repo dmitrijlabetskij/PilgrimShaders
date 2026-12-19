@@ -3,6 +3,7 @@
 
 #include "/lib/thickness_options.glsl"
 #include "/lib/light_options.glsl"
+#include "/lib/modules/cloud_collision_options.glsl"
 
 #if !defined(SHADOW_SOLID) && !defined(SHADOW_CUTOUT) && !defined(SHADOW_TRANSLUCENT) && !defined(SHADOW_ENTITIES)
 #define SHADOW_FALLBACK
@@ -13,6 +14,10 @@
 #define SHADOW_RECORD_LIGHT
 #endif
 
+#if defined(VERTEX_SHADER) && defined(CLOUD_COLLISION) && defined(IRIS_FEATURE_CUSTOM_IMAGES) && defined(IRIS_FEATURE_COMPUTE_SHADERS) && !defined(SHADOW_ENTITIES) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+#extension GL_ARB_shader_image_load_store : require
+#endif
+
 #if defined(VERTEX_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS)) && (defined(SHADOW_TRANSLUCENT) || defined(SHADOW_FALLBACK))
 #extension GL_ARB_shader_image_load_store : require
 #define WRITE_BOUNDARIES
@@ -21,15 +26,33 @@
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/iris_compat.glsl"
+#include "/lib/modules/cloud_grid.glsl"
+
+#if defined(VERTEX_SHADER) && defined(USE_CLOUD_GRID) && !defined(SHADOW_ENTITIES)
+#define SHADOW_RECORD_CLOUDS
+#endif
 
 #if defined(VERTEX_SHADER)
 
 #include "/lib/shadows.glsl"
 
-#if defined(SHADOW_FALLBACK) || defined(SHADOW_CUTOUT) || defined(SHADOW_TRANSLUCENT) || defined(SHADOW_RECORD_LIGHT)
+#if defined(SHADOW_FALLBACK) || defined(SHADOW_CUTOUT) || defined(SHADOW_TRANSLUCENT) || defined(SHADOW_RECORD_LIGHT) || defined(SHADOW_RECORD_CLOUDS)
 in vec4 mc_Entity;
 in vec4 at_midBlock;
 uniform vec3 cameraPosition;
+#endif
+
+#ifdef SHADOW_RECORD_CLOUDS
+layout(r32ui) uniform writeonly uimage3D pilgrimCloudBlocks;
+
+void recordCloudBlock(vec3 modelPos, int blockId) {
+    if (blockId == BLOCK_WATER || blockId == BLOCK_FOLIAGE_GROUND) return;
+    vec3 worldPos = modelPos + at_midBlock.xyz * (1.0 / 64.0) + cameraPosition;
+    if (worldPos.y < CLOUD_GRID_Y_MIN || worldPos.y >= CLOUD_GRID_Y_MAX) return;
+    ivec3 cell = cloudGridCell(worldPos, cameraPosition);
+    if (!cloudCellInBounds(cell)) return;
+    imageStore(pilgrimCloudBlocks, cloudSourceTexel(cell, cameraPosition), uvec4(1u));
+}
 #endif
 
 #ifdef SHADOW_RECORD_LIGHT
@@ -38,7 +61,7 @@ layout(r32ui) uniform coherent uimage3D pilgrimSources;
 
 void recordLight(vec3 pos, int id) {
     if (id >= 11000) id -= 1000;
-    int slot = id == BLOCK_LAVA ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
+    int slot = (id == BLOCK_LAVA || id == 10123) ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
     if (slot < 0 || slot >= 12) return;
     vec3 center = lightGridPosition(pos + at_midBlock.xyz / 64.0, cameraPosition);
     ivec3 cell = ivec3(floor(center));
@@ -59,11 +82,17 @@ uniform vec3 chunkOffset;
 
 void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(vaPosition + chunkOffset, int(mc_Entity.x + 0.5));
+  #endif
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #else
     vec3 modelPos = vaPosition + chunkOffset;
   #ifdef SHADOW_RECORD_LIGHT
     if ((gl_VertexID & 3) == 0) recordLight(modelPos, int(mc_Entity.x + 0.5));
+  #endif
+  #ifdef SHADOW_RECORD_CLOUDS
+    if ((gl_VertexID & 3) == 0) recordCloudBlock(modelPos, blockMaterialId(int(mc_Entity.x + 0.5)));
   #endif
     gl_Position = distortShadowClip(projectionMatrix * modelViewMatrix * vec4(modelPos, 1.0));
 #endif
@@ -98,6 +127,9 @@ uint projectedVolumeTiles(vec3 center) {
 
 void main() {
 #if defined(DIMENSION_NETHER) || defined(DIMENSION_END)
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(vaPosition + chunkOffset, int(mc_Entity.x + 0.5));
+  #endif
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #else
     int mappedBlockId = int(mc_Entity.x + 0.5);
@@ -110,6 +142,9 @@ void main() {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
+  #ifdef SHADOW_RECORD_CLOUDS
+    if ((gl_VertexID & 3) == 0) recordCloudBlock(modelPos, blockId);
+  #endif
   #ifdef WRITE_BOUNDARIES
     uint material = volumeType(blockId);
     if (material != 0u && (gl_VertexID & 3) == 0) {
@@ -128,6 +163,12 @@ void main() {
                 imageAtomicOr(boundaryImage, volumeFaceTexel(cell), (face | (material << 6u)) << volumeFaceShift(cell));
             }
         }
+    }
+  #endif
+  #ifndef GLASS_SHADOWS
+    if (blockId == BLOCK_GLASS || blockId == BLOCK_STAINED_GLASS) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
     }
   #endif
     gl_Position = distortShadowClip(projectionMatrix * modelViewMatrix * vec4(modelPos, 1.0));
@@ -207,6 +248,9 @@ void main() {
     vIsEntity = 0;
     vEntityFeetPos = vec3(0.0);
   #endif
+  #ifdef SHADOW_RECORD_LIGHT
+    if ((gl_VertexID & 3) == 0) recordLight(vaPosition + chunkOffset, int(mc_Entity.x + 0.5));
+  #endif
     vUv = vec2(0.0);
     vNoMipmaps = 0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -246,6 +290,10 @@ void main() {
         return;
     }
 
+  #ifdef SHADOW_RECORD_CLOUDS
+    if ((gl_VertexID & 3) == 0) recordCloudBlock(modelPos, blockId);
+  #endif
+
   #ifdef WRITE_BOUNDARIES
     uint material = volumeType(blockId);
     if (material != 0u && (gl_VertexID & 3) == 0) {
@@ -265,6 +313,18 @@ void main() {
                 imageAtomicOr(boundaryImage, volumeFaceTexel(cell), (face | (material << 6u)) << volumeFaceShift(cell));
             }
         }
+    }
+  #endif
+  #ifndef GLASS_SHADOWS
+    if (blockId == BLOCK_GLASS || blockId == BLOCK_STAINED_GLASS) {
+    #if defined(SHADOW_FALLBACK) && defined(MC_RENDER_STAGE_ENTITIES)
+        vIsEntity = 0;
+        vEntityFeetPos = vec3(0.0);
+    #endif
+        vUv = vec2(0.0);
+        vNoMipmaps = 0;
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
     }
   #endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);

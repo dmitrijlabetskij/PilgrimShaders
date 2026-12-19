@@ -66,14 +66,23 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) 
 vec3 evalBlockLight(float blockLight, vec3 pos) {
     // Warm block light with a smooth falloff in linear space.
     float b = clamp01(blockLight);
-    float curve = b * b * (0.75 + 0.55 * b);
     vec3 warmYellow = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b * b);
 #ifdef USE_LIGHT_GRID
-    if (b > 0.0 && dot(pos, pos) < float(COLOR_VIEW_DISTANCE * COLOR_VIEW_DISTANCE)) {
+    if (dot(pos, pos) < float(COLOR_VIEW_DISTANCE * COLOR_VIEW_DISTANCE)) {
         vec4 tint = textureLod(pilgrimLightSampler, gridUV(pos), 0.0);
-        warmYellow += (tint.rgb - warmYellow * tint.a) * gridFade(pos);
+        float fade = gridFade(pos);
+        if (tint.a > 0.05) {
+            vec3 hue = tint.rgb / tint.a;
+            float isLavaHue = smoothstep(0.82, 0.94, hue.r)
+                            * (1.0 - smoothstep(0.24, 0.36, hue.g))
+                            * (1.0 - smoothstep(0.06, 0.14, hue.b));
+            b = max(b, 0.54 * tint.a * tint.a * isLavaHue * fade);
+            warmYellow = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b * b);
+        }
+        warmYellow += (tint.rgb - warmYellow * tint.a) * fade;
     }
 #endif
+    float curve = b * b * (0.75 + 0.55 * b);
     return warmYellow * (curve * 0.95);
 }
 
@@ -263,7 +272,7 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
     vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos);
     vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel);
     if (!isHand) {
-        placed *= isEnd ? 1.15 : 0.45;
+        placed *= isEnd ? 1.15 : 0.62;
         held *= isEnd ? 1.00 : 0.65;
     }
     vec3 torch = isHand ? placed * 0.40 + held * 0.30 : placed + held;

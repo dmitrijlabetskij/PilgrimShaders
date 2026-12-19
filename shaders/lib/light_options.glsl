@@ -4,9 +4,7 @@
 #define COLORED_HANDLIGHT
 #if defined(IRIS_FEATURE_CUSTOM_IMAGES) && defined(IRIS_FEATURE_COMPUTE_SHADERS)
 #ifdef COLORED_BLOCK_LIGHT
-#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 #define USE_LIGHT_GRID
-#endif
 #endif
 #endif
 #endif

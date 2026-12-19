@@ -4,6 +4,25 @@
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/noise.glsl"
+#include "/lib/modules/cloud_grid.glsl"
+
+#ifdef USE_CLOUD_GRID
+uniform sampler3D pilgrimCloudFieldSampler;
+
+vec4 sampleCloudField(vec3 worldPos, vec3 cameraWorldPos) {
+    if (worldPos.y < CLOUD_GRID_Y_MIN || worldPos.y >= CLOUD_GRID_Y_MAX) {
+        return vec4(0.5, 0.5, 0.5, 1.0);
+    }
+    vec3 uvw = cloudFieldUVW(worldPos, cameraWorldPos);
+    vec2 edgeDist = min(uvw.xz, 1.0 - uvw.xz);
+    float edgeFade = smoothstep(0.0, 0.08, min(edgeDist.x, edgeDist.y));
+    if (edgeFade <= 0.0) {
+        return vec4(0.5, 0.5, 0.5, 1.0);
+    }
+    vec4 field = textureLod(pilgrimCloudFieldSampler, clamp(uvw, vec3(0.001), vec3(0.999)), 0.0);
+    return mix(vec4(0.5, 0.5, 0.5, 1.0), field, edgeFade);
+}
+#endif
 
 // =============================================================================
 // Analytical Atmosphere, Procedural Sun/Moon/Stars, Clouds & Aerial Fog
@@ -362,14 +381,13 @@ vec3 blendSimpleClouds(vec3 background, vec3 viewDir, vec3 origin, float maxDist
 #endif
 
 vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
-                          float timeSec, float pixelAngle, float jitter, vec2 interval) {
+                          float timeSec, float pixelAngle, float jitter, vec2 interval, int steps) {
 #ifndef CLOUDS_ENABLED
     return vec4(0.0);
 #else
     const float DETAIL_FADE_START = 140.0;
     const float DISTANT_START = 400.0;
-    const int STEPS = 16;
-    const float invSteps = 1.0 / 16.0;
+    float invSteps = 1.0 / float(steps);
     float pathLen = interval.y - interval.x;
     float inLayerHeight = smoothstep(CLOUD_BASE - 48.0, CLOUD_BASE - 4.0, cameraPos.y)
                         * (1.0 - smoothstep(CLOUD_TOP + 4.0, CLOUD_TOP + 48.0, cameraPos.y));
@@ -386,11 +404,11 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
     float geomOffset = 0.0;
     float stride = 12.0;
     float segmentStart = interval.x;
-    for (int i = 0; i < STEPS && segmentStart < interval.y; ++i) {
+    for (int i = 0; i < steps && segmentStart < interval.y; ++i) {
         geomOffset += stride;
         stride *= 1.23;
         float endUniform = interval.x + pathLen * (float(i + 1) * invSteps);
-        float endGeom = (i == STEPS - 1) ? interval.y : min(interval.x + geomOffset, interval.y);
+        float endGeom = (i == steps - 1) ? interval.y : min(interval.x + geomOffset, interval.y);
         float segmentEnd = mix(endUniform, endGeom, geomBlend);
         float segmentLength = segmentEnd - segmentStart;
         if (segmentLength <= 1e-4) {
@@ -413,10 +431,22 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
         float detail = (1.0 - smoothstep(14.0, 46.0, footprint))
                      * (1.0 - smoothstep(DETAIL_FADE_START, DISTANT_START, distanceAlongRay));
 
+        vec3 samplePos = cameraPos + viewDir * distanceAlongRay;
+        float fieldClearance = 1.0;
+#ifdef USE_CLOUD_GRID
+        vec4 cf = sampleCloudField(samplePos, cameraPos);
+        fieldClearance = cf.a;
+        if (fieldClearance <= 0.01) {
+            continue;
+        }
+        samplePos -= (cf.rgb * 2.0 - 1.0) * 18.0;
+#endif
+
         vec2 sampleData = sampleCloudVolume(
-            cameraPos + viewDir * distanceAlongRay, wind, cutoff,
+            samplePos, wind, cutoff,
             atmo.shadowLightDir.xz, detail, footprint
         );
+        sampleData.x *= fieldClearance;
         if (sampleData.x <= 0.002) {
             continue;
         }
@@ -445,6 +475,11 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
     vec3 color = mix(atmo.horizonColor, radiance, visibility);
     return vec4(color, opacity * visibility * mix(0.93, 1.0, max(overhead, atmo.rainStrength)));
 #endif
+}
+
+vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
+                          float timeSec, float pixelAngle, float jitter, vec2 interval) {
+    return evalProceduralClouds(viewDir, cameraPos, atmo, timeSec, pixelAngle, jitter, interval, 16);
 }
 
 // Reduce HDR grain in the bright solar aureole, retaining dither in dim gradients.

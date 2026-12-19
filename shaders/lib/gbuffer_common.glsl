@@ -7,6 +7,12 @@
 // gbuffers_damagedblock, gbuffers_basic, gbuffers_line, gbuffers_spidereyes, etc.
 // =============================================================================
 
+#include "/lib/light_options.glsl"
+#if defined(VERTEX_SHADER) && defined(GBUFFER_TERRAIN) && defined(USE_LIGHT_GRID) && (defined(DIMENSION_NETHER) || defined(DIMENSION_END))
+#extension GL_ARB_shader_image_load_store : require
+#define GBUFFER_RECORD_LIGHT
+#endif
+
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/packing.glsl"
@@ -51,6 +57,27 @@ out vec3 vFeetPos;
 #endif
 #ifdef GBUFFER_HAND
 out float vHandX;
+#endif
+
+#ifdef GBUFFER_RECORD_LIGHT
+in vec4 at_midBlock;
+#include "/lib/light_grid.glsl"
+layout(r32ui) uniform coherent uimage3D pilgrimSources;
+
+void recordTerrainLight(vec3 pos, int id) {
+    if (id >= 11000) id -= 1000;
+    int slot = (id == BLOCK_LAVA || id == 10123) ? 9
+             : (id == BLOCK_PORTAL) ? 6
+             : (id == 10109) ? 4
+             : (id - 10200);
+    if (slot < 0 || slot >= 12) return;
+    vec3 center = lightGridPosition(pos + at_midBlock.xyz / 64.0, cameraPosition);
+    ivec3 cell = ivec3(floor(center));
+    if (!lightCellInBounds(cell)) return;
+    uvec3 sub = uvec3(fract(center) * 3.0);
+    uint bits = (1u << uint(slot)) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
+    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+}
 #endif
 
 void main() {
@@ -109,6 +136,11 @@ void main() {
     vMatId = matId;
 
     vec3 modelPos = vaPosition + chunkOffset;
+#if defined(GBUFFER_RECORD_LIGHT) && defined(USE_MC_ENTITY)
+    if ((gl_VertexID & 3) == 0) {
+        recordTerrainLight(modelPos, mappedBlockId);
+    }
+#endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
 
@@ -141,7 +173,9 @@ uniform vec4 entityColor;
 #ifdef GBUFFER_HAND
 uniform int heldItemId;
 uniform int heldItemId2;
+uniform float frameTimeCounter;
 in float vHandX;
+#include "/lib/noise.glsl"
 #include "/lib/modules/held_emissives.glsl"
 #endif
 
@@ -152,6 +186,7 @@ in vec3 vWorldNormal;
 flat in int vMatId;
 #ifdef GBUFFER_TERRAIN
 uniform vec3 cameraPosition;
+uniform float frameTimeCounter;
 in vec3 vFeetPos;
 flat in int vNoMipmaps;
 #include "/lib/noise.glsl"
@@ -223,17 +258,20 @@ void main() {
     blockLight = 1.0;
   #endif
   #ifdef GBUFFER_HAND
-    applyHeldItemEmission(matId, blockLight, tex.rgb, vHandX);
+    applyHeldItemEmission(matId, blockLight, albedoLinear, tex.rgb, vUv, vHandX, frameTimeCounter);
   #endif
 
 #if defined(GBUFFER_TERRAIN)
+    bool isMagmaCrack = false;
     if (matId == 10117 || matId == 10118) {
         albedoLinear = applySolidIceDepth(albedoLinear, vFeetPos, n, matId == 10118);
     } else if (matId == 10116) {
         albedoLinear = applyGemTextureDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, 1.0, 0.54);
     } else if (matId == 10112 || matId == 10113 || matId == 10120 || matId == 10121) {
         albedoLinear = applyGemTextureDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, 0.80, 0.40);
-    } else if (matId >= 10100 && matId <= 10109 && matId != 10108) {
+    } else if (matId == 10123) {
+        albedoLinear = applyMagmaDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, tex.rgb, frameTimeCounter, isMagmaCrack);
+    } else if ((matId >= 10100 && matId <= 10109 && matId != 10108) || matId == 10122) {
         int veinId = (matId == 10109) ? 10105 : matId;
         albedoLinear = applyOreVeinDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, veinId, tex.rgb);
     }
@@ -255,9 +293,13 @@ void main() {
 #endif
         bool isSolidIce = (matId == 10117 || matId == 10118);
         bool isBlueIce = (matId == 10118);
-        bool ore = !isSolidIce && matId < 10110;
+        bool ore = !isSolidIce && (matId < 10110 || matId == 10122);
         int origMatId = matId;
         matId = MAT_DEFAULT;
+        if (origMatId == 10123 && isMagmaCrack) {
+            matId = MAT_EMISSIVE;
+            outColor0.rgb *= 0.34;
+        }
 #ifdef GLOWING_ORES
         if (ore && origMatId != 10108 && isVein((origMatId == 10109) ? 10105 : origMatId, tex.rgb) && gloss.x <= 0.0) {
             matId = MAT_EMISSIVE;

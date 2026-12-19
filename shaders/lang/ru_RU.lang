@@ -29,9 +29,21 @@ option.SHADOW_DISTORTION=Фокус теней у игрока
 option.SHADOW_DISTORTION.comment=Увеличивает плотность текселей теней вблизи игрока без роста разрешения карты.
 option.SCREEN_SPACE_SHADOWS=Экранные тени (SSS)
 option.SCREEN_SPACE_SHADOWS.comment=Лёгкая трассировка по буферу глубины. Убирает зубцы на дальних склонах и добавляет мелкие контактные тени без нагрузки на CPU.
+option.GLASS_SHADOWS=Тени от стекла
+option.GLASS_SHADOWS.comment=Если выключить, обычное и окрашенное стекло не отбрасывают тень от решётки/рамки (тонированное стекло тень сохраняет).
 
+screen.CLOUDS=Облака
 option.CLOUDS_ENABLED=Объёмные облака
 option.CLOUDS_ENABLED.comment=При выключении используется упрощённый плоский слой облаков.
+option.CLOUD_COLLISION=Обтекание блоков и отсечение в помещениях
+option.CLOUD_COLLISION.comment=Облака огибают рельеф и стекло, а туман исчезает внутри закрытых комнат. Требуются compute-шейдеры Iris.
+option.CLOUD_COLLISION_RANGE=Дальность обтекания облаков
+option.CLOUD_COLLISION_RANGE.comment=Горизонтальный радиус в блоках вокруг игрока, в котором облака реагируют на блоки (до 128).
+option.CLOUD_COLLISION_STEP=Шаг сетки обтекания
+option.CLOUD_COLLISION_STEP.comment=Размер вокселя: 1 = точно для стен и комнат, 2 = баланс скорости и качества, 4 = быстро для большой дальности.
+value.CLOUD_COLLISION_STEP.1=1 блок (Точно)
+value.CLOUD_COLLISION_STEP.2=2 блока (Баланс)
+value.CLOUD_COLLISION_STEP.4=4 блока (Быстро)
 option.WAVE_ANIMATION=Анимация травы и воды
 option.WAVE_ANIMATION.comment=Колыхание листвы, травы и поверхности воды в вершинном шейдере.
 option.DYNAMIC_HANDLIGHT=Динамический свет в руке

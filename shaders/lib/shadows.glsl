@@ -267,11 +267,21 @@ float sampleShadowMap(
         float margin = 0.5 / shadowRes;
 #if SHADOW_SAMPLES > 1
         if (filterEnd > 0.001) {
+  #if SHADOW_SAMPLES >= 3
+            vec2 off = vec2(0.5 / shadowRes);
+            vec2 lo = clamp(shadowUV.xy - off, vec2(margin), vec2(1.0 - margin));
+            vec2 hi = clamp(shadowUV.xy + off, vec2(margin), vec2(1.0 - margin));
+            visibility = 0.25 * (texture(shadowTex, vec3(lo.x, lo.y, shadowUV.z))
+                               + texture(shadowTex, vec3(hi.x, lo.y, shadowUV.z))
+                               + texture(shadowTex, vec3(lo.x, hi.y, shadowUV.z))
+                               + texture(shadowTex, vec3(hi.x, hi.y, shadowUV.z)));
+  #else
             vec2 off = vec2(0.45 / shadowRes);
             vec2 uv0 = clamp(shadowUV.xy - off, vec2(margin), vec2(1.0 - margin));
             vec2 uv1 = clamp(shadowUV.xy + off, vec2(margin), vec2(1.0 - margin));
             visibility = 0.5 * (texture(shadowTex, vec3(uv0, shadowUV.z))
                               + texture(shadowTex, vec3(uv1, shadowUV.z)));
+  #endif
         } else {
             shadowUV.xy = clamp(shadowUV.xy, vec2(margin), vec2(1.0 - margin));
             visibility = texture(shadowTex, shadowUV);

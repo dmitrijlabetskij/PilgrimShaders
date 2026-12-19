@@ -107,7 +107,20 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
         source = tmp_dir / "deferred1.comp"
         source.write_text(expand_includes(SHADERS_DIR / "deferred1.csh", options, features))
         run_glslang(f"Light grid {distance}", "-l", source)
+        for dim in ("world-1", "world1"):
+            dim_comp = tmp_dir / f"{dim}_deferred.comp"
+            dim_comp.write_text(expand_includes(SHADERS_DIR / dim / "deferred.csh", options, features))
+            run_glslang(f"Light grid {dim} {distance}", "-l", dim_comp)
         link(SHADERS_DIR / "deferred1", options, features)
+    for c_range, c_step in ((24, 1), (48, 2), (128, 1), (128, 2), (128, 4), (None, None)):
+        options = {"CLOUD_COLLISION_RANGE": str(c_range), "CLOUD_COLLISION_STEP": str(c_step)} if c_range else {"CLOUD_COLLISION": "UNDEF"}
+        begin1_source = tmp_dir / "begin1.comp"
+        begin1_source.write_text(expand_includes(SHADERS_DIR / "begin1.csh", options, features))
+        run_glslang(f"Cloud grid clear {c_range}/{c_step}", "-l", begin1_source)
+        deferred_comp_source = tmp_dir / "deferred.comp"
+        deferred_comp_source.write_text(expand_includes(SHADERS_DIR / "deferred.csh", options, features))
+        run_glslang(f"Cloud grid field {c_range}/{c_step}", "-l", deferred_comp_source)
+        link(SHADERS_DIR / "deferred", options, features)
 
     # Iris provides this macro externally. It has no #define to replace in settings.
     link(SHADERS_DIR / "shadow", macros=["MC_RENDER_STAGE_ENTITIES 12"])
@@ -134,6 +147,7 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
             "COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT", "ORE_GLINTS", "SOLID_GLINTS",
             "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE",
             "AUTO_NORMALS", "SURFACE_PARALLAX", "ROUNDED_RAIN", "FINE_SNOW", "RAIN_SPLASHES",
+            "CLOUD_COLLISION", "GLASS_SHADOWS",
         )},
         # all_on: all optional modules enabled simultaneously
         {"GLOWING_ORES": "DEF", "SHADOW_PCSS": "1"},

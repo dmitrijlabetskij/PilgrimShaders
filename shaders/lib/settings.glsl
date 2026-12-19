@@ -9,12 +9,13 @@
 const int shadowMapResolution = 1024; // [512 1024 1536 2048]
 const float shadowDistance = 64.0;    // [48.0 64.0 80.0 96.0 128.0 160.0]
 const float sunPathRotation = -35.0;
-const float shadowIntervalSize = 4.0;
+const float shadowIntervalSize = 0.5;
 const bool shadowHardwareFiltering = true;
 const bool shadowtex0HardwareFiltering = true;
 
 #define ENTITY_SHADOW_RANGE 0.4   // [0.2 0.25 0.34 0.4 0.5]
 #define WEATHER_SHADOWS
+#define GLASS_SHADOWS
 #define SCREEN_SPACE_SHADOWS
 #define SHADOW_SAMPLES 3          // [1 2 3 4]
 #define SHADOW_PCSS 0             // [0 1]

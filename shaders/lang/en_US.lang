@@ -29,9 +29,21 @@ option.SHADOW_DISTORTION=Shadow Focus Bias
 option.SHADOW_DISTORTION.comment=Higher values concentrate shadow texels closer to the player.
 option.SCREEN_SPACE_SHADOWS=Screen-Space Shadows
 option.SCREEN_SPACE_SHADOWS.comment=Lightweight depth-buffer raymarch for crisp contact shadows and smooth distant terrain ledges at zero CPU cost.
+option.GLASS_SHADOWS=Glass Shadows
+option.GLASS_SHADOWS.comment=Turn off so clear and stained glass panes/blocks do not cast frame shadows (tinted glass still casts shadows).
 
+screen.CLOUDS=Clouds
 option.CLOUDS_ENABLED=Volumetric Clouds
 option.CLOUDS_ENABLED.comment=Turn off to use a fast, flat cloud layer.
+option.CLOUD_COLLISION=Cloud Block Flow & Indoor Occlusion
+option.CLOUD_COLLISION.comment=Makes volumetric clouds flow around terrain/glass and clears cloud fog inside enclosed rooms. Requires Iris compute shaders.
+option.CLOUD_COLLISION_RANGE=Cloud Collision Range
+option.CLOUD_COLLISION_RANGE.comment=Horizontal radius in blocks around the player where clouds react to blocks (24 to 128).
+option.CLOUD_COLLISION_STEP=Cloud Collision Voxel Step
+option.CLOUD_COLLISION_STEP.comment=Voxel size in blocks: 1 = crisp walls/rooms (heavier), 2 = balanced, 4 = fast wide range.
+value.CLOUD_COLLISION_STEP.1=1 Block (Fine)
+value.CLOUD_COLLISION_STEP.2=2 Blocks (Balanced)
+value.CLOUD_COLLISION_STEP.4=4 Blocks (Fast)
 option.WAVE_ANIMATION=Waving Foliage & Water
 option.WAVE_ANIMATION.comment=Pure ALU vertex wind animation for grass, leaves, and water.
 option.DYNAMIC_HANDLIGHT=Dynamic Handlight

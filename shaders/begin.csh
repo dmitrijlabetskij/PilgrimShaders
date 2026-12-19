@@ -4,7 +4,7 @@
 #include "/lib/light_grid.glsl"
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 const ivec3 workGroups = ivec3(PILGRIM_GRID_WORKGROUPS, PILGRIM_GRID_WORKGROUPS, PILGRIM_GRID_WORKGROUPS);
-layout(r32ui) uniform writeonly uimage3D pilgrimSources;
+layout(r32ui) uniform uimage3D pilgrimSources;
 
 uniform vec3 cameraPosition;
 uniform vec3 previousCameraPosition;
@@ -27,8 +27,13 @@ void main() {
                && abs(clip.y) <= clip.w * 0.92
                && clip.z >= -clip.w && clip.z <= clip.w;
 
-    if (wasOutOfBounds || inView) {
+    if (wasOutOfBounds) {
         imageStore(pilgrimSources, lightToroidalTexel(worldCell), uvec4(0u));
+    } else if (inView) {
+        ivec3 texel = lightToroidalTexel(worldCell);
+        uint prev = imageLoad(pilgrimSources, texel).r;
+        uint keep = ((prev & (1u << 21u)) != 0u) ? (prev & ((1u << 6u) | 0x1FF000u)) : 0u;
+        imageStore(pilgrimSources, texel, uvec4(keep));
     }
 }
 #else

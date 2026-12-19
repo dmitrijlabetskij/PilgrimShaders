@@ -9,7 +9,9 @@ uniform int heldItemId2;
 
 float heldLightValue(int blockLightVal, int itemId) {
     // Lava bucket is not a BlockItem, so Iris reports 0; emit ~9/15 (weaker than torch's 14/15).
-    return (itemId == 11009 && blockLightVal == 0) ? 9.0 : float(blockLightVal);
+    if (itemId == 11009 && blockLightVal == 0) return 9.0;
+    if (itemId == 11012) return max(float(blockLightVal), 5.0);
+    return float(blockLightVal);
 }
 
 float getHandLightLevel() {
@@ -19,6 +21,7 @@ float getHandLightLevel() {
 
 #ifdef COLORED_HANDLIGHT
 vec3 heldTint(int item) {
+    if (item == 11012) return LIGHT_COLORS[9];
     int i = item - 11000;
     return i >= 0 && i < 12 ? LIGHT_COLORS[i] : vec3(1.02, 0.75, 0.44);
 }

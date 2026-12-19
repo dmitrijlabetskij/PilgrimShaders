@@ -2,6 +2,11 @@
 #define LIB_WATER_PASS_GLSL
 
 #include "/lib/thickness_options.glsl"
+#include "/lib/light_options.glsl"
+#if defined(FRAGMENT_SHADER) && defined(USE_LIGHT_GRID)
+#extension GL_ARB_shader_image_load_store : require
+#define WATER_RECORD_LIGHT
+#endif
 #if defined(FRAGMENT_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS))
 #extension GL_ARB_shader_image_load_store : require
 #define READ_BOUNDARIES
@@ -141,6 +146,18 @@ uniform float viewWidth;
 #ifdef READ_BOUNDARIES
 #include "/lib/volume_grid.glsl"
 layout(r32ui) uniform coherent readonly uimage3D boundaryImage;
+#endif
+#ifdef WATER_RECORD_LIGHT
+layout(r32ui) uniform coherent uimage3D pilgrimSources;
+
+void recordPortalLight(vec3 feetPos) {
+    vec3 center = lightGridPosition(feetPos, cameraPosition);
+    ivec3 cell = ivec3(floor(center));
+    if (!lightCellInBounds(cell)) return;
+    uvec3 sub = uvec3(fract(center) * 3.0);
+    uint bits = (1u << 6u) | (1u << 21u) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
+    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+}
 #endif
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
@@ -370,6 +387,9 @@ void main() {
     vec3 viewDir = vFeetPos / max(viewDist, 1e-4);
 
     if (vIsPortal > 0.5) {
+#ifdef WATER_RECORD_LIGHT
+        recordPortalLight(vFeetPos);
+#endif
         vec4 tex = texture(gtexture, vUv);
         float baseAlpha = clamp01(tex.a * vColor.a);
         if (baseAlpha < 0.004) {
