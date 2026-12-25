@@ -1,5 +1,5 @@
 #version 330 core
 #define FRAGMENT_SHADER
-#define SHADOW_SOLID
 #define DIMENSION_NETHER
-#include "/lib/shadow_pass.glsl"
+#define FORWARD_VERTEX_LIT
+#include "/lib/forward_common.glsl"

@@ -99,7 +99,7 @@ void main() {
 #elif defined(FRAGMENT_SHADER)
 
 /*
-const int colortex0Format = RGBA16F;
+const int colortex0Format = R11F_G11F_B10F;
 const int colortex1Format = RGBA8;
 */
 const bool colortex0Clear = true;
@@ -107,17 +107,20 @@ const bool colortex1Clear = true;
 const bool colortex0MipmapEnabled = false;
 const bool colortex1MipmapEnabled = false;
 const float shadowDistanceRenderMul = 1.25;
+const float eyeBrightnessHalflife = 1.5;
 // Iris multiplies the terrain caster range by this factor before submitting entities.
 // The shadow fragment shader still applies the existing 64-block spherical limit.
 const float entityShadowDistanceMul = ENTITY_SHADOW_RANGE;
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex1;
+#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+uniform sampler2D colortex7;
+#endif
 uniform sampler2D depthtex0;
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2DShadow shadowtex0;
 uniform sampler2D shadowtex1;
-uniform ivec2 eyeBrightness;
 uniform ivec2 eyeBrightnessSmooth;
 #endif
 
@@ -161,6 +164,57 @@ layout(location = 0) out vec4 outColor0;
 #include "/lib/modules/sss_shadows.glsl"
 #endif
 
+#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+vec4 sampleVoxelHalfRes(ivec2 texel, float linearZ, vec3 worldNormal) {
+    ivec2 halfSize = textureSize(colortex7, 0);
+    ivec2 fullSize = textureSize(depthtex0, 0);
+    ivec2 base = min(texel >> 1, halfSize - ivec2(1));
+    int ox = texel.x & 1;
+    int oy = texel.y & 1;
+    if (ox == 0 && oy == 0) {
+        return texelFetch(colortex7, base, 0);
+    }
+
+    vec4 accum = vec4(0.0);
+    float wSum = 0.0;
+    vec4 fallback = texelFetch(colortex7, base, 0);
+    float bestDz = 1e20;
+    int xCount = (ox != 0) ? 2 : 1;
+    int yCount = (oy != 0) ? 2 : 1;
+    for (int dy = 0; dy < yCount; ++dy) {
+        for (int dx = 0; dx < xCount; ++dx) {
+            ivec2 h = clamp(base + ivec2(dx, dy), ivec2(0), halfSize - ivec2(1));
+            ivec2 hp = min(h * 2, fullSize - ivec2(1));
+            float hDepth = texelFetch(depthtex0, hp, 0).r;
+            if (hDepth >= 0.999999) continue;
+            float hLinZ = 1.0 / max(vDepthCoeff.x * hDepth + vDepthCoeff.y, 1e-6);
+            vec4 hGbuf = texelFetch(colortex1, hp, 0);
+            float hBL; int hMat;
+            unpackBlockLightAndMat(hGbuf.a, hBL, hMat);
+            vec3 hNorm;
+            if (hMat == MAT_GLINT) {
+                ivec2 code = ivec2(round(hGbuf.rg * 255.0));
+                int face = code.x >> 5;
+                hNorm = vec3(0.0);
+                hNorm[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
+            } else {
+                hNorm = octDecode(hGbuf.rg);
+            }
+            float dz = abs(linearZ - hLinZ);
+            vec4 s = texelFetch(colortex7, h, 0);
+            if (dz < bestDz) {
+                bestDz = dz;
+                fallback = s;
+            }
+            float w = exp(-dz / max(0.08 * linearZ, 0.06)) * pow(max(dot(worldNormal, hNorm), 0.0), 8.0);
+            accum += s * w;
+            wSum += w;
+        }
+    }
+    return (wSum > 1e-4) ? (accum / wSum) : fallback;
+}
+#endif
+
 void writeOpaqueScene(vec3 color) {
     vec3 hdrColor = max(color, vec3(0.0));
     outColor0 = vec4(hdrColor, 1.0);
@@ -169,6 +223,31 @@ void writeOpaqueScene(vec3 color) {
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     float depth = texelFetch(depthtex0, texel, 0).r;
+
+    // Heal 1-pixel sub-pixel T-junction pinholes between adjacent solid blocks.
+    ivec2 maxCoord = textureSize(depthtex0, 0) - ivec2(1);
+    ivec2 tL = ivec2(max(texel.x - 1, 0), texel.y);
+    ivec2 tR = ivec2(min(texel.x + 1, maxCoord.x), texel.y);
+    ivec2 tD = ivec2(texel.x, max(texel.y - 1, 0));
+    ivec2 tU = ivec2(texel.x, min(texel.y + 1, maxCoord.y));
+    float dL = texelFetch(depthtex0, tL, 0).r;
+    float dR = texelFetch(depthtex0, tR, 0).r;
+    float dD = texelFetch(depthtex0, tD, 0).r;
+    float dU = texelFetch(depthtex0, tU, 0).r;
+    if (depth > min(max(dL, dR), max(dD, dU)) + 1e-5) {
+        float linC = (depth >= 0.999999) ? 1e6 : 1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6);
+        float linD = 1.0 / max(vDepthCoeff.x * dD + vDepthCoeff.y, 1e-6);
+        float linU = 1.0 / max(vDepthCoeff.x * dU + vDepthCoeff.y, 1e-6);
+        float linL = 1.0 / max(vDepthCoeff.x * dL + vDepthCoeff.y, 1e-6);
+        float linR = 1.0 / max(vDepthCoeff.x * dR + vDepthCoeff.y, 1e-6);
+        if (max(linD, linU) < 12.0 && abs(linD - linU) < 0.15 && linC > max(linD, linU) + 0.35) {
+            texel = (dD <= dU) ? tD : tU;
+            depth = min(dD, dU);
+        } else if (max(linL, linR) < 12.0 && abs(linL - linR) < 0.15 && linC > max(linL, linR) + 0.35) {
+            texel = (dL <= dR) ? tL : tR;
+            depth = min(dL, dR);
+        }
+    }
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     AtmosphereState atmo = unpackAtmosphereVaryings(
@@ -181,21 +260,23 @@ void main() {
     if (depth >= 0.999999) {
         vec3 viewDir = safeNormalize(vWorldRay, vec3(0.0, 1.0, 0.0));
         vec3 skyColor;
+        float skyDither = ignCentered(gl_FragCoord.xy);
 #if defined(DIMENSION_NETHER)
         skyColor = getNetherFogAndSkyColor(fogColor);
 #elif defined(DIMENSION_END)
         skyColor = evalEndSky(viewDir, frameTimeCounter);
 #else
         if (isEyeInWater == 1) {
-            skyColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeBrightness, nightVision);
+            skyColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeBrightnessSmooth, nightVision);
         } else if (isEyeInWater == 2) {
             skyColor = vec3(1.10, 0.28, 0.04);
         } else if (isEyeInWater == 3) {
             skyColor = vec3(0.65, 0.78, 0.90);
         } else {
+            skyDither *= skyDitherWeight(viewDir, atmo);
             skyColor = evalOverworldSky(viewDir, atmo, frameTimeCounter, getCelestialProjection());
 #ifdef CLOUDS_ENABLED
-            skyColor = compositeClouds(skyColor);
+            skyColor = compositeClouds(skyColor, viewDir);
 #else
             skyColor = blendSimpleClouds(skyColor, viewDir, cameraPosition, SIMPLE_CLOUD_FAR, atmo, frameTimeCounter, 1.0);
 #endif
@@ -203,6 +284,8 @@ void main() {
 #endif
         float blindSky = clamp01(max(blindness, darknessFactor));
         skyColor *= (1.0 - blindSky);
+        // Micro-dither breaks 5-bit blue mantissa stepping in R11F_G11F_B10F sky gradients
+        skyColor *= 1.0 + skyDither * (1.0 / 64.0);
 #ifdef CLOUD_IMMERSION
         skyColor = mix(skyColor, vCloudFog.rgb, cloudOpacity(viewDir, 64.0));
 #endif
@@ -247,6 +330,11 @@ void main() {
     lin.matId = matId;
     lin.handLightLevel = getHandLightLevel();
     lin.nightVision = nightVision;
+#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+    lin.voxelLight = (blockLight > 0.001 && voxelLightFade(feetPos) > 0.001)
+        ? sampleVoxelHalfRes(texel, linearZ, worldNormal)
+        : vec4(0.0);
+#endif
 
 #if defined(DIMENSION_NETHER)
     lin.shadowFactor = 1.0;
@@ -309,7 +397,7 @@ void main() {
     vec2 airFogExposure = overworldAirFogExposure(skyLight, eyeBrightnessSmooth.y);
     lit = applyOverworldMediumAndFog(
         lit, viewDir, feetPos, viewDist, far, atmo, cameraPosition.y, airFogExposure,
-        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
+        isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
     );
 #endif
 

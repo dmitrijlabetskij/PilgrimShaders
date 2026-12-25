@@ -117,9 +117,9 @@ void main() {
 #ifdef FORWARD_VERTEX_LIT
     LightingInputs vlin;
     vlin.albedoLinear = vec3(1.0);
-    vlin.worldNormal = vWorldNormal;
-    vlin.feetPos = vFeetPos;
     vlin.viewDir = safeNormalize(vFeetPos, vec3(0.0, 0.0, -1.0));
+    vlin.worldNormal = -vlin.viewDir;
+    vlin.feetPos = vFeetPos;
     vlin.skyLight = vLm.y;
     vlin.blockLight = vLm.x;
     vlin.shadowFactor = 1.0;
@@ -160,7 +160,6 @@ uniform float blindness;
 uniform float darknessFactor;
 uniform int isEyeInWater;
 #include "/lib/cloud_resolve.glsl"
-uniform ivec2 eyeBrightness;
 uniform ivec2 eyeBrightnessSmooth;
 
 in vec2 vUv;
@@ -208,13 +207,13 @@ void main() {
 #else
     vec4 tex = texture(gtexture, vUv);
 #ifdef RAIN_SPLASHES
-    bool splash = false;
-    if (vAtmoAmbSky.a > 0.001) {
-        // Evaluate derivatives before the per-texel branch and alpha test.
-        vec2 atlasPos = vUv * vec2(textureSize(gtexture, 0));
-        vec2 pixel = fwidth(atlasPos);
-        splash = isSplashTexel(tex);
-        if (splash) tex = splashBead(atlasPos, max(pixel.x, pixel.y), tex.r);
+    // Evaluate derivatives before the per-texel branch and alpha test.
+    vec2 atlasPos = vUv * vec2(textureSize(gtexture, 0));
+    vec2 pixel = fwidth(atlasPos);
+    bool splash = isSplashTexel(tex);
+    if (splash) {
+        float rainFactor = smoothstep(0.05, 0.35, vAtmoAmbSky.a) * smoothstep(0.88, 0.96, vLm.y);
+        tex = evalSplashParticle(atlasPos, max(pixel.x, pixel.y), tex.r, rainFactor);
     }
 #else
     const bool splash = false;
@@ -257,7 +256,7 @@ void main() {
     lit = applyOverworldMediumAndFog(
         lit, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y,
         overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y),
-        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
+        isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
     );
   #endif
 #else
@@ -352,7 +351,7 @@ void main() {
     lit = applyOverworldMediumAndFog(
         lit, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y,
         overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y),
-        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
+        isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
     );
 #endif
 #endif // !FORWARD_VERTEX_LIT

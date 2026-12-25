@@ -27,6 +27,62 @@ bool buildTangentBasis(vec3 n, vec3 feetPos, vec2 uv, out vec3 T, out vec3 B) {
 }
 #endif
 
+#if defined(GBUFFER_DAMAGED) && defined(SURFACE_PARALLAX)
+// 3D recessed crack walls and chipped edge bevels for block-breaking destroy_stage overlay.
+bool evalDamagedCrackParallax(vec3 feetPos, vec3 n, vec2 uv, vec4 baseTex, out vec3 outMul) {
+    float distSq = dot(feetPos, feetPos);
+    if (distSq >= 16.0 * 16.0 || distSq < 1e-8) {
+        if (baseTex.a < 0.1) return false;
+        outMul = baseTex.rgb;
+        return true;
+    }
+    vec3 T, B;
+    if (!buildTangentBasis(n, feetPos, uv, T, B)) {
+        if (baseTex.a < 0.1) return false;
+        outMul = baseTex.rgb;
+        return true;
+    }
+    ivec2 texSize = textureSize(gtexture, 0);
+    vec2 texCoord = fract(uv) * vec2(texSize);
+    ivec2 tMax = texSize - ivec2(1);
+    ivec2 t = clamp(ivec2(floor(texCoord)), ivec2(0), tMax);
+
+    float hL = texelFetch(gtexture, ivec2(max(t.x - 1, 0), t.y), 0).a;
+    float hR = texelFetch(gtexture, ivec2(min(t.x + 1, tMax.x), t.y), 0).a;
+    float hU = texelFetch(gtexture, ivec2(t.x, max(t.y - 1, 0)), 0).a;
+    float hD = texelFetch(gtexture, ivec2(t.x, min(t.y + 1, tMax.y)), 0).a;
+    vec2 grad = vec2((hR - hL) * 0.5, (hD - hU) * 0.5);
+    float maxNb = max(max(hL, hR), max(hU, hD));
+
+    vec3 viewDir = feetPos / sqrt(distSq);
+    vec2 viewTB = vec2(dot(viewDir, T), dot(viewDir, B));
+    vec2 texelStep = viewTB / max(-dot(viewDir, n), 0.35);
+
+    if (baseTex.a >= 0.1) {
+        const float steps[3] = float[3](0.18, 0.42, 0.75);
+        float shade = 0.02;
+        for (int k = 0; k < 3; ++k) {
+            ivec2 st = clamp(ivec2(floor(texCoord + texelStep * steps[k])), ivec2(0), tMax);
+            if (texelFetch(gtexture, st, 0).a < 0.1) {
+                shade = (k == 0) ? 0.22 : ((k == 1) ? 0.11 : 0.05);
+                break;
+            }
+        }
+        outMul = vec3(mix(0.45, shade, clamp01(baseTex.a * 1.4)));
+        return true;
+    }
+
+    if (maxNb >= 0.1) {
+        float bevel = dot(grad, viewTB);
+        if (abs(bevel) < 0.06) return false;
+        outMul = vec3(clamp(0.50 + bevel * 0.55, 0.22, 0.85));
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef GBUFFER_TERRAIN
 #ifdef SURFACE_PARALLAX
 // Refracted 3D interior parallax and glacial fractures for opaque packed/blue ice.
 vec3 applySolidIceDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, bool isBlueIce) {
@@ -71,12 +127,15 @@ vec3 applySolidIceDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, bool isBlueIce
 // Refracted texture-based interior depth for amethyst and gem blocks (no procedural lines).
 vec3 applyGemTextureDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, vec2 uv,
                           vec3 vertexColor, float ao, float maxDepth, float maxClarity) {
-    vec3 T, B;
-    bool hasBasis = buildTangentBasis(n, feetPos, uv, T, B);
-    float viewDist = length(feetPos);
-    if (!hasBasis || viewDist >= 32.0 || viewDist < 1e-4) {
+    float distSq = dot(feetPos, feetPos);
+    if (distSq >= 32.0 * 32.0 || distSq < 1e-8) {
         return surfaceAlbedo;
     }
+    vec3 T, B;
+    if (!buildTangentBasis(n, feetPos, uv, T, B)) {
+        return surfaceAlbedo;
+    }
+    float viewDist = sqrt(distSq);
     vec3 viewDir = feetPos / viewDist;
     vec3 refracted = refract(viewDir, n, 0.65);
     if (dot(refracted, refracted) < 1e-4) {
@@ -110,12 +169,15 @@ vec3 applyGemTextureDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, vec2 uv,
 // Recessed 3-step 3D parallax + bevel shading for ore veins inside rock/netherrack.
 vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
                        vec3 vertexColor, float ao, int veinId, vec3 texRgb) {
-    vec3 T, B;
-    bool hasBasis = buildTangentBasis(n, feetPos, uv, T, B);
-    float viewDist = length(feetPos);
-    if (!hasBasis || viewDist >= 32.0 || viewDist < 1e-4) {
+    float distSq = dot(feetPos, feetPos);
+    if (distSq >= 32.0 * 32.0 || distSq < 1e-8) {
         return surfaceAlbedo;
     }
+    vec3 T, B;
+    if (!buildTangentBasis(n, feetPos, uv, T, B)) {
+        return surfaceAlbedo;
+    }
+    float viewDist = sqrt(distSq);
     float nearFade = 1.0 - smoothstep(16.0, 32.0, viewDist);
     ivec2 atlasSize = textureSize(gtexture, 0);
     vec2 texCoord = uv * vec2(atlasSize);
@@ -162,12 +224,15 @@ vec3 applyMagmaDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
                      vec3 vertexColor, float ao, vec3 texRgb, float timeSec, out bool isMoltenCrack) {
     vec3 origN = n;
     isMoltenCrack = isVein(10123, texRgb);
-    vec3 T, B;
-    bool hasBasis = buildTangentBasis(n, feetPos, uv, T, B);
-    float viewDist = length(feetPos);
-    if (!hasBasis || viewDist >= 32.0 || viewDist < 1e-4) {
+    float distSq = dot(feetPos, feetPos);
+    if (distSq >= 32.0 * 32.0 || distSq < 1e-8) {
         return surfaceAlbedo;
     }
+    vec3 T, B;
+    if (!buildTangentBasis(n, feetPos, uv, T, B)) {
+        return surfaceAlbedo;
+    }
+    float viewDist = sqrt(distSq);
     float nearFade = 1.0 - smoothstep(16.0, 32.0, viewDist);
     ivec2 atlasSize = textureSize(gtexture, 0);
     vec2 texCoord = uv * vec2(atlasSize);
@@ -234,12 +299,15 @@ vec3 applyMagmaDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv, ve
 
 #ifdef AUTO_NORMALS
 vec3 applyAutoNormals(vec3 n, vec3 feetPos, vec2 uv) {
-    vec3 T, B;
-    bool hasBasis = buildTangentBasis(n, feetPos, uv, T, B);
-    float viewDist = length(feetPos);
-    if (!hasBasis || viewDist >= 24.0 || max(abs(n.x), max(abs(n.y), abs(n.z))) < 0.999) {
+    float distSq = dot(feetPos, feetPos);
+    if (distSq >= 24.0 * 24.0 || max(abs(n.x), max(abs(n.y), abs(n.z))) < 0.999) {
         return n;
     }
+    vec3 T, B;
+    if (!buildTangentBasis(n, feetPos, uv, T, B)) {
+        return n;
+    }
+    float viewDist = sqrt(distSq);
 
     ivec2 atlasSize = textureSize(gtexture, 0);
     ivec2 t = clamp(ivec2(floor(uv * vec2(atlasSize))), ivec2(0), atlasSize - ivec2(1));
@@ -259,5 +327,6 @@ vec3 applyAutoNormals(vec3 n, vec3 feetPos, vec2 uv) {
 #else
 vec3 applyAutoNormals(vec3 n, vec3 feetPos, vec2 uv) { return n; }
 #endif
+#endif // GBUFFER_TERRAIN
 
 #endif // LIB_MODULES_SURFACE_DEPTH_GLSL

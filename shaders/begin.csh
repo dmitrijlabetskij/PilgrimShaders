@@ -32,8 +32,12 @@ void main() {
     } else if (inView) {
         ivec3 texel = lightToroidalTexel(worldCell);
         uint prev = imageLoad(pilgrimSources, texel).r;
-        uint keep = ((prev & (1u << 21u)) != 0u) ? (prev & ((1u << 6u) | 0x1FF000u)) : 0u;
-        imageStore(pilgrimSources, texel, uvec4(keep));
+        if ((prev & (1u << 22u)) != 0u) {
+            imageStore(pilgrimSources, texel, uvec4(prev & ~(1u << 22u)));
+        } else {
+            uint keep = ((prev & (1u << 21u)) != 0u) ? (prev & ((1u << 6u) | 0x1FF000u)) : 0u;
+            imageStore(pilgrimSources, texel, uvec4(keep));
+        }
     }
 }
 #else

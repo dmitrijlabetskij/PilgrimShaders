@@ -14,14 +14,6 @@ vec4 cameraCloudFog(AtmosphereState atmo) {
         return vec4(0.0);
     vec2 cloud = sampleCloudVolume(cameraPosition, cloudWind(frameTimeCounter),
                                    mix(0.55, 0.35, rainStrength), atmo.shadowLightDir.xz, 1.0, 0.0);
-#ifdef USE_CLOUD_GRID
-    float clearance = min(
-        sampleCloudField(cameraPosition, cameraPosition).a,
-        sampleCloudField(cameraPosition + vec3(0.0, 1.0, 0.0), cameraPosition).a
-    );
-    if (clearance <= 0.01) return vec4(0.0);
-    cloud.x *= clearance;
-#endif
     float layerFade = smoothstep(CLOUD_BASE - 8.0, CLOUD_BASE + 16.0, cameraPosition.y)
                     * (1.0 - smoothstep(CLOUD_TOP - 16.0, CLOUD_TOP + 8.0, cameraPosition.y));
     float extinction = smoothstep(0.02, 0.78, cloud.x) * mix(0.050, 0.079, rainStrength) * layerFade;
@@ -54,7 +46,9 @@ vec4 readCloud() {
                  + textureLod(colortex5, uv - e, 0.0));
 }
 
-vec3 compositeClouds(vec3 sky) {
+vec3 compositeClouds(vec3 sky, vec3 viewDir) {
+    vec2 interval;
+    if (!intersectCloudLayer(viewDir, cameraPosition.y, interval)) return sky;
     vec4 cloud = readCloud();
     return sky * (1.0 - cloud.a) + cloud.rgb;
 }
@@ -92,7 +86,7 @@ vec3 cloudSurface(vec3 color, vec3 viewDir, float viewDist, AtmosphereState atmo
                          * smoothstep(CLOUD_BASE - 24.0, CLOUD_BASE + 16.0, cameraPosition.y);
             if (border > 0.0) {
                 if (!hasFullCloud) fullCloud = readCloud();
-                vec3 sky = evalOverworldSky(viewDir, atmo, frameTimeCounter, getCelestialProjection());
+                vec3 sky = evalSkyGradient(viewDir, atmo);
                 sky = sky * (1.0 - fullCloud.a) + fullCloud.rgb;
                 color = mix(color, sky * visibility, border);
             }

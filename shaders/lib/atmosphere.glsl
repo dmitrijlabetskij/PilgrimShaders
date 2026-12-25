@@ -4,25 +4,6 @@
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/noise.glsl"
-#include "/lib/modules/cloud_grid.glsl"
-
-#ifdef USE_CLOUD_GRID
-uniform sampler3D pilgrimCloudFieldSampler;
-
-vec4 sampleCloudField(vec3 worldPos, vec3 cameraWorldPos) {
-    if (worldPos.y < CLOUD_GRID_Y_MIN || worldPos.y >= CLOUD_GRID_Y_MAX) {
-        return vec4(0.5, 0.5, 0.5, 1.0);
-    }
-    vec3 uvw = cloudFieldUVW(worldPos, cameraWorldPos);
-    vec2 edgeDist = min(uvw.xz, 1.0 - uvw.xz);
-    float edgeFade = smoothstep(0.0, 0.08, min(edgeDist.x, edgeDist.y));
-    if (edgeFade <= 0.0) {
-        return vec4(0.5, 0.5, 0.5, 1.0);
-    }
-    vec4 field = textureLod(pilgrimCloudFieldSampler, clamp(uvw, vec3(0.001), vec3(0.999)), 0.0);
-    return mix(vec4(0.5, 0.5, 0.5, 1.0), field, edgeFade);
-}
-#endif
 
 // =============================================================================
 // Analytical Atmosphere, Procedural Sun/Moon/Stars, Clouds & Aerial Fog
@@ -79,30 +60,32 @@ AtmosphereState buildAtmosphere(vec3 sunDir, vec3 shadowLightDir, float rainStre
     atmo.sunsetFactor = clamp01(1.0 - abs(sunY - 0.04) * 3.8) * smoothstep(-0.18, -0.02, sunY);
     atmo.shadowFade = smoothstep(0.015, 0.14, atmo.shadowLightDir.y) * (1.0 - 0.80 * atmo.rainStrength);
 
-    // Sky zenith palette: night -> dawn/dusk -> noon
-    vec3 zenithNight    = vec3(0.008, 0.014, 0.042);
+    float skyDay = smoothstep(-0.32, 0.08, sunY);
+
+    // Sky zenith palette: night (Lumenveil) -> dawn/dusk -> noon
+    vec3 zenithNight    = vec3(0.007, 0.016, 0.034);
     vec3 zenithDawn     = vec3(0.068, 0.165, 0.440);
     vec3 zenithDusk     = vec3(0.045, 0.095, 0.320);
     vec3 zenithTwilight = mix(zenithDusk, zenithDawn, morningFactor);
     vec3 zenithDay      = vec3(0.052, 0.255, 0.800);
-    vec3 zenith = mix(zenithNight, zenithDay, atmo.dayFactor);
+    vec3 zenith = mix(zenithNight, zenithDay, skyDay);
     zenith = mix(zenith, zenithTwilight, atmo.sunsetFactor * 0.82);
 
     // Sky horizon palette
-    vec3 horizonNight    = vec3(0.020, 0.032, 0.080);
+    vec3 horizonNight    = vec3(0.032, 0.051, 0.085);
     vec3 horizonDawn     = vec3(1.320, 0.560, 0.220);
     vec3 horizonDusk     = vec3(0.960, 0.360, 0.145);
     vec3 horizonTwilight = mix(horizonDusk, horizonDawn, morningFactor);
     vec3 horizonDay      = vec3(0.360, 0.660, 0.940);
-    vec3 horizon = mix(horizonNight, horizonDay, atmo.dayFactor);
+    vec3 horizon = mix(horizonNight, horizonDay, skyDay);
     horizon = mix(horizon, horizonTwilight, atmo.sunsetFactor * 0.90);
 
-    // Moody slate blue during rain
+    // Moody slate blue during rain (Lumenveil night anchors blended into Pilgrim day overcast)
     float overcastLuma = mix(0.025, 0.30, atmo.dayFactor);
-    vec3 rainZenith  = vec3(0.72, 0.82, 0.95) * overcastLuma;
-    vec3 rainHorizon = vec3(0.84, 0.90, 0.98) * (overcastLuma * 1.35);
-    atmo.zenithColor  = mix(zenith,  rainZenith,  atmo.rainStrength * 0.82);
-    atmo.horizonColor = mix(horizon, rainHorizon, atmo.rainStrength * 0.85);
+    vec3 rainZenith  = mix(vec3(0.006, 0.010, 0.020), vec3(0.72, 0.82, 0.95) * overcastLuma, skyDay);
+    vec3 rainHorizon = mix(vec3(0.028, 0.039, 0.064), vec3(0.84, 0.90, 0.98) * (overcastLuma * 1.35), skyDay);
+    atmo.zenithColor  = mix(zenith,  rainZenith,  atmo.rainStrength * mix(1.0, 0.82, skyDay));
+    atmo.horizonColor = mix(horizon, rainHorizon, atmo.rainStrength * mix(1.0, 0.85, skyDay));
 
     // Mie forward-scattering tint around sun
     vec3 mieDay      = vec3(1.00, 0.95, 0.86);
@@ -190,10 +173,18 @@ AtmosphereState unpackAtmosphereVaryings(
     return atmo;
 }
 
+float rainCover(float rain) {
+    return smoothstep(0.15, 0.85, rain);
+}
+
+vec3 stormGradient(vec3 dir, AtmosphereState atmo) {
+    return mix(atmo.horizonColor, atmo.zenithColor, 0.42 * max(dir.y, 0.0));
+}
+
 // Base analytical Rayleigh + Mie sky without discs/stars/clouds (used for fog & base sky)
 vec3 evalSkyGradient(vec3 viewDir, AtmosphereState atmo) {
     float elev = max(viewDir.y, 0.0);
-    float horizonT = exp(-elev * 5.2);
+    float horizonT = mix(exp(-elev * 5.2), sq(1.0 - elev), atmo.nightFactor);
     vec3 sky = mix(atmo.zenithColor, atmo.horizonColor, horizonT);
 
     // Subtle darkening below horizon for seamless reflections/sky dome bottom
@@ -214,6 +205,11 @@ vec3 evalSkyGradient(vec3 viewDir, AtmosphereState atmo) {
     float moonAura = (moonCos / sq(1.0 + 11.0 * moonSep)) * 0.068 * atmo.nightFactor * (1.0 - 0.85 * atmo.rainStrength);
     sky += vec3(0.35, 0.52, 0.85) * moonAura;
 
+    float nightCover = rainCover(atmo.rainStrength) * atmo.nightFactor;
+    if (nightCover > 0.0) {
+        sky = mix(sky, stormGradient(viewDir, atmo), nightCover);
+    }
+
     return sky;
 }
 
@@ -223,8 +219,14 @@ vec3 evalProceduralStars(vec3 viewDir, AtmosphereState atmo, float timeSec) {
         return vec3(0.0);
     }
 
-    // Spherical cell hash (0 texture reads)
-    vec3 p = viewDir * 220.0;
+    // Spherical cell hash rotated with the celestial sphere (0 texture reads)
+    const float tiltRad = radians(sunPathRotation);
+    vec3 celestialPole = vec3(0.0, -sin(tiltRad), cos(tiltRad));
+    vec3 starX = atmo.sunDir;
+    vec3 starY = safeNormalize(cross(celestialPole, starX), vec3(0.0, 1.0, 0.0));
+    vec3 starZ = cross(starX, starY);
+    vec3 starDir = vec3(dot(viewDir, starX), dot(viewDir, starY), dot(viewDir, starZ));
+    vec3 p = starDir * 220.0;
     ivec3 cell = ivec3(floor(p));
     vec3 f = fract(p) - 0.5;
     float h = hash31(cell);
@@ -238,6 +240,60 @@ vec3 evalProceduralStars(vec3 viewDir, AtmosphereState atmo, float timeSec) {
     float temp = fract(h * 41.7);
     vec3 starTint = mix(vec3(1.0, 0.82, 0.68), vec3(0.75, 0.88, 1.0), temp);
     return starTint * (shape * twinkle * starVisibility * 1.45);
+}
+
+vec3 evalProceduralMeteors(vec3 viewDir, AtmosphereState atmo, float timeSec) {
+    float visibility = atmo.nightFactor * (1.0 - atmo.rainStrength) * smoothstep(0.05, 0.22, viewDir.y);
+    if (visibility <= 0.001) {
+        return vec3(0.0);
+    }
+
+    // One meteor per 90s slot with [15s, 45s] offset -> 60-120s gap between consecutive meteors.
+    const float SLOT_LEN = 90.0;
+    float slot = floor(timeSec / SLOT_LEN);
+    int slotId = int(slot);
+    float offset = 15.0 + 30.0 * hash31(ivec3(slotId, 1, 17));
+    float duration = 0.75 + 0.55 * hash31(ivec3(slotId, 2, 17));
+    float localT = timeSec - (slot * SLOT_LEN + offset);
+    if (localT < 0.0 || localT > duration) {
+        return vec3(0.0);
+    }
+
+    float progress = localT / duration;
+    float az = hash31(ivec3(slotId, 3, 17)) * 6.2831853;
+    float elev = 0.30 + 0.52 * hash31(ivec3(slotId, 4, 17));
+    vec3 startDir = vec3(cos(az) * cos(elev), sin(elev), sin(az) * cos(elev));
+    vec3 east = vec3(-sin(az), 0.0, cos(az));
+    vec3 upTan = safeNormalize(cross(startDir, east), vec3(0.0, 1.0, 0.0));
+    float dirSign = (hash31(ivec3(slotId, 5, 17)) > 0.5) ? 1.0 : -1.0;
+    float slope = 0.45 + 0.65 * hash31(ivec3(slotId, 6, 17));
+    vec3 travelDir = safeNormalize(east * dirSign - upTan * slope, -upTan);
+
+    float arcLen = 0.18 + 0.16 * hash31(ivec3(slotId, 7, 17));
+    float trailLen = 0.07 + 0.05 * hash31(ivec3(slotId, 8, 17));
+    float headAngle = progress * arcLen;
+    float tailAngle = max(0.0, headAngle - trailLen);
+
+    vec3 headDir = safeNormalize(startDir + travelDir * headAngle, startDir);
+    vec3 tailDir = safeNormalize(startDir + travelDir * tailAngle, startDir);
+    vec3 seg = headDir - tailDir;
+    float segLenSq = dot(seg, seg);
+    if (segLenSq <= 1e-6) {
+        return vec3(0.0);
+    }
+
+    float u = clamp01(dot(viewDir - tailDir, seg) / segLenSq);
+    vec3 closest = tailDir + seg * u;
+    float d = length(viewDir - closest);
+
+    float core = exp(-d * 1150.0);
+    float glow = exp(-d * 240.0) * 0.25;
+    float headBoost = smoothstep(0.82, 1.0, u);
+    float taper = u * u * (0.45 + 0.95 * headBoost);
+    float env = smoothstep(0.0, 0.12, progress) * (1.0 - smoothstep(0.65, 1.0, progress));
+
+    vec3 tint = mix(vec3(0.68, 0.84, 1.0), vec3(1.0, 0.96, 0.90), headBoost);
+    return tint * ((core + glow) * taper * env * visibility * 3.8);
 }
 
 vec2 cloudWind(float timeSec) {
@@ -347,11 +403,15 @@ vec3 blendSimpleClouds(vec3 background, vec3 viewDir, vec3 origin, float maxDist
     vec3 coeff;
     float base = sampleValueNoise2D(rp, frac, coeff);
     float detail = 1.0 - smoothstep(260.0, 720.0, distanceAlongRay);
-    float billow = valueNoise2D(rp * 2.75 + vec2(5.3, 17.1));
-    float wisp = valueNoise2D(rp * 6.2 + vec2(29.7, 13.4));
-    float density = base + detail * ((billow - 0.5) * 0.28 + (wisp - 0.5) * 0.12);
-
     float cutoff = mix(0.52, 0.34, atmo.rainStrength);
+    if (base + 0.20 * detail <= cutoff) return background;
+    float billow = 0.0;
+    float wisp = 0.0;
+    if (detail > 0.0) {
+        billow = valueNoise2D(rp * 2.75 + vec2(5.3, 17.1));
+        wisp = valueNoise2D(rp * 6.2 + vec2(29.7, 13.4));
+    }
+    float density = base + detail * ((billow - 0.5) * 0.28 + (wisp - 0.5) * 0.12);
     float opacity = smoothstep(cutoff, cutoff + 0.24, density);
     if (opacity <= 1e-4) return background;
 
@@ -432,21 +492,11 @@ vec4 evalProceduralClouds(vec3 viewDir, vec3 cameraPos, AtmosphereState atmo,
                      * (1.0 - smoothstep(DETAIL_FADE_START, DISTANT_START, distanceAlongRay));
 
         vec3 samplePos = cameraPos + viewDir * distanceAlongRay;
-        float fieldClearance = 1.0;
-#ifdef USE_CLOUD_GRID
-        vec4 cf = sampleCloudField(samplePos, cameraPos);
-        fieldClearance = cf.a;
-        if (fieldClearance <= 0.01) {
-            continue;
-        }
-        samplePos -= (cf.rgb * 2.0 - 1.0) * 18.0;
-#endif
 
         vec2 sampleData = sampleCloudVolume(
             samplePos, wind, cutoff,
             atmo.shadowLightDir.xz, detail, footprint
         );
-        sampleData.x *= fieldClearance;
         if (sampleData.x <= 0.002) {
             continue;
         }
@@ -494,10 +544,10 @@ struct CelestialProjection {
     float edge;
 };
 
-// In units of half the viewport height, these radii give the mean apparent
-// sizes on Earth on a 34 cm tall display viewed from about 60 cm.
-const float SUN_SCREEN_RADIUS = 0.0163;
-const float MOON_SCREEN_RADIUS = 0.0160;
+// Angular radii on the image plane (matching the 70 deg FOV apparent size),
+// scaled by projection.focalY so zooming (spyglass / FOV) magnifies the discs.
+const float SUN_ANGULAR_RADIUS = 0.01141;
+const float MOON_ANGULAR_RADIUS = 0.01120;
 
 float lunarMare(vec2 pos, vec2 center, vec2 radius) {
     vec2 delta = (pos - center) / radius;
@@ -533,7 +583,7 @@ vec3 evalCelestialDiscs(vec3 viewDir, AtmosphereState atmo, CelestialProjection 
     // Both rays intersect the same plane. Measure their separation in units
     // of half the viewport height so even off-center discs keep their size.
     vec3 offset = (viewDir / rayDepth - axis / axisDepth) * projection.focalY;
-    float radius = sunInFront ? SUN_SCREEN_RADIUS : MOON_SCREEN_RADIUS;
+    float radius = (sunInFront ? SUN_ANGULAR_RADIUS : MOON_ANGULAR_RADIUS) * projection.focalY;
     float edge = min(projection.edge, 0.5 * radius);
     float disc = 1.0 - smoothstep(sq(radius - edge), sq(radius + edge), dot(offset, offset));
     if (disc <= 0.0) return vec3(0.0);
@@ -552,16 +602,29 @@ vec3 evalCelestialDiscs(vec3 viewDir, AtmosphereState atmo, CelestialProjection 
     return vec3(0.82, 0.88, 1.0) * (lunarAlbedo(pos) * disc * visibility * moonIntensity);
 }
 
+vec3 rainyNightSky(vec3 sky, vec3 dir, AtmosphereState atmo, float timeSec, float cover) {
+    float nightCover = cover * atmo.nightFactor;
+    if (nightCover > 0.0 && dir.y > 0.0) {
+        vec2 p = dir.xz * (2.6 / (dir.y + 0.32)) + cloudWind(timeSec);
+        float mass = valueNoise2D(p);
+        float billow = valueNoise2D(p * 2.85 + vec2(5.3, 17.1));
+        float shade = smoothstep(0.18, 0.86, mass * 0.72 + billow * 0.28);
+        sky *= 1.0 + nightCover * smoothstep(0.0, 0.22, dir.y) * (0.10 - 0.46 * shade);
+    }
+    return sky;
+}
+
 // Overworld sky behind the cloud layer.
 vec3 evalOverworldSky(vec3 viewDir, AtmosphereState atmo, float timeSec, CelestialProjection projection) {
     vec3 sky = evalSkyGradient(viewDir, atmo);
 
-    // Procedural twinkling stars
+    // Procedural twinkling stars and rare meteors
     sky += evalProceduralStars(viewDir, atmo, timeSec);
+    sky += evalProceduralMeteors(viewDir, atmo, timeSec);
 
     sky += evalCelestialDiscs(viewDir, atmo, projection, 14.0, 1.65);
 
-    return sky;
+    return rainyNightSky(sky, viewDir, atmo, timeSec, rainCover(atmo.rainStrength));
 }
 
 // Lightweight sky/sun/moon/cloud evaluation for rippled water reflections

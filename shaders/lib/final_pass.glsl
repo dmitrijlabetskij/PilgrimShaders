@@ -136,7 +136,6 @@ float rayDistanceFromDepth(float depth, float rayLenWorld) {
 uniform float frameTimeCounter;
 #include "/lib/cloud_resolve.glsl"
 uniform sampler2D depthtex1;
-uniform ivec2 eyeBrightness;
 uniform ivec2 eyeBrightnessSmooth;
 
 in vec2 vScreenUV;
@@ -219,7 +218,7 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
                  * (1.0 - clamp01(max(blindness, darknessFactor)));
     bool underwater = (isEyeInWater == 1);
     if (underwater) {
-        sunVis *= underwaterSkyVisibility(eyeBrightness.y);
+        sunVis *= underwaterSkyVisibility(eyeBrightnessSmooth.y);
     } else {
         sunVis *= directSkylightVisibility(float(eyeBrightnessSmooth.y) / 240.0)
                 * weatherSunDetail(vRainStrength);
@@ -342,8 +341,7 @@ void main() {
     vec2 invRes = 1.0 / vec2(textureSize(colortex0, 0));
     vec2 uv = gl_FragCoord.xy * invRes;
 #ifdef USE_FXAA
-    float sceneDepth = texelFetch(depthtex0, texel, 0).r;
-    vec3 hdrColor = sampleFxaa(uv, invRes, sceneDepth);
+    vec3 hdrColor = sampleFxaa(uv, invRes, texel);
 #else
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
 #endif
@@ -354,11 +352,7 @@ void main() {
         // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
         if (any(greaterThan(rays, vec3(0.0)))) {
             bool underwater = isEyeInWater == 1;
-#ifdef USE_FXAA
-            float depth = underwater ? texelFetch(depthtex1, texel, 0).r : sceneDepth;
-#else
             float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
-#endif
             float distanceToScene = rayDistanceFromDepth(depth, rayLen);
             hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
                                            : smoothstep(1.5, 20.0, distanceToScene));

@@ -33,13 +33,24 @@ vec3 handTint() {
 #endif
 
 #ifdef USE_LIGHT_GRID
+#include "/lib/gloss_options.glsl"
 #include "/lib/light_grid.glsl"
 uniform sampler3D pilgrimLightSampler;
+#if defined(ORE_GLINTS) || defined(SOLID_GLINTS) || defined(TERRAIN_GLINTS)
+#define USE_LIGHT_DIRECTION
 uniform sampler3D pilgrimDirectionSampler;
+#endif
 vec3 gridUV(vec3 pos) {
     return lightGridPosition(pos, cameraPosition) / vec3(LIGHT_GRID_SIZE);
 }
 float gridFade(vec3 pos) {
     return 1.0 - smoothstep(float(COLOR_VIEW_DISTANCE - 5), float(COLOR_VIEW_DISTANCE), length(pos));
 }
+#endif
+#include "/lib/modules/voxel_light_grid.glsl"
+#ifdef USE_VOXEL_LIGHT
+uniform usampler3D pilgrimVoxelBlocksSampler;
+uniform sampler2D pilgrimVoxelLightListSampler;
+uniform usampler2D pilgrimVoxelLightCountSampler;
+uniform usampler3D pilgrimVoxelClustersSampler;
 #endif

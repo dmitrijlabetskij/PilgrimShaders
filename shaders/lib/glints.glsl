@@ -19,7 +19,7 @@ vec3 reflectedGlint(LightingInputs s, vec3 direct, vec3 sun, vec3 block, vec3 ha
     if (s.blockLight > 0.0) {
         // With only the vanilla scalar lightmap assume a broad local source.
         float local = 0.16 * pow(viewTerm, 4.0);
-#ifdef USE_LIGHT_GRID
+#ifdef USE_LIGHT_DIRECTION
         float fade = gridFade(s.feetPos);
         if (fade > 0.0) {
             vec3 uv = gridUV(s.feetPos);

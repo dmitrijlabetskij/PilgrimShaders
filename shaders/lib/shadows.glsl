@@ -233,7 +233,7 @@ float sampleShadowMap(
 
     // Normal-offset bias paired with PCF radius so slopes never self-shadow,
     // without pushing past thin walls or indoor block corners.
-    float biasScale = isFoliage ? 1.55 : (1.35 + 1.25 * (1.0 - max(NdotL, 0.0)));
+    float biasScale = isFoliage ? 1.05 : (0.55 + 0.75 * (1.0 - max(NdotL, 0.0)));
     vec3 normalClipDelta = shadowBasis * (worldNormal * (texelWorldSize * biasScale));
     vec3 shadowClip = unbiasedClip + normalClipDelta;
     shadowClip.xy *= (1.0 / distortFactor);
@@ -245,7 +245,7 @@ float sampleShadowMap(
     }
 
     // Receiver Z bias scaled by radial stretch to eliminate grazing acne on distant slopes
-    shadowUV.z -= 0.00095 * biasStretch;
+    shadowUV.z -= 0.00028 * biasStretch;
 
     float visibility;
 #if SHADOW_SAMPLES > 1

@@ -3,7 +3,7 @@
 
 #include "/lib/thickness_options.glsl"
 #include "/lib/light_options.glsl"
-#if defined(FRAGMENT_SHADER) && defined(USE_LIGHT_GRID)
+#if defined(VERTEX_SHADER) && defined(USE_LIGHT_GRID)
 #extension GL_ARB_shader_image_load_store : require
 #define WATER_RECORD_LIGHT
 #endif
@@ -34,6 +34,20 @@ in vec3 vaNormal;
 in vec2 vaUV0;
 in ivec2 vaUV2;
 in vec4 mc_Entity;
+#ifdef WATER_RECORD_LIGHT
+in vec4 at_midBlock;
+#include "/lib/light_grid.glsl"
+layout(r32ui) uniform coherent uimage3D pilgrimSources;
+
+void recordPortalLight(vec3 pos) {
+    vec3 center = lightGridPosition(pos + at_midBlock.xyz / 64.0, cameraPosition);
+    ivec3 cell = ivec3(floor(center));
+    if (!lightCellInBounds(cell)) return;
+    uvec3 sub = uvec3(fract(center) * 3.0);
+    uint bits = (1u << 6u) | (1u << 21u) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
+    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+}
+#endif
 
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
@@ -93,6 +107,11 @@ void main() {
     vWorldNormal = safeNormalize(mat3(gbufferModelViewInverse) * viewNormal, vec3(0.0, 1.0, 0.0));
 
     vec3 modelPos = vaPosition + chunkOffset;
+#ifdef WATER_RECORD_LIGHT
+    if (blockId == BLOCK_PORTAL && (gl_VertexID & 3) == 0) {
+        recordPortalLight(modelPos);
+    }
+#endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
 
@@ -147,18 +166,6 @@ uniform float viewWidth;
 #include "/lib/volume_grid.glsl"
 layout(r32ui) uniform coherent readonly uimage3D boundaryImage;
 #endif
-#ifdef WATER_RECORD_LIGHT
-layout(r32ui) uniform coherent uimage3D pilgrimSources;
-
-void recordPortalLight(vec3 feetPos) {
-    vec3 center = lightGridPosition(feetPos, cameraPosition);
-    ivec3 cell = ivec3(floor(center));
-    if (!lightCellInBounds(cell)) return;
-    uvec3 sub = uvec3(fract(center) * 3.0);
-    uint bits = (1u << 6u) | (1u << 21u) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
-    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
-}
-#endif
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 uniform sampler2DShadow shadowtex0;
@@ -173,7 +180,6 @@ uniform float blindness;
 uniform float darknessFactor;
 uniform int isEyeInWater;
 #include "/lib/cloud_resolve.glsl"
-uniform ivec2 eyeBrightness;
 uniform ivec2 eyeBrightnessSmooth;
 
 in vec2 vUv;
@@ -387,9 +393,6 @@ void main() {
     vec3 viewDir = vFeetPos / max(viewDist, 1e-4);
 
     if (vIsPortal > 0.5) {
-#ifdef WATER_RECORD_LIGHT
-        recordPortalLight(vFeetPos);
-#endif
         vec4 tex = texture(gtexture, vUv);
         float baseAlpha = clamp01(tex.a * vColor.a);
         if (baseAlpha < 0.004) {
@@ -425,7 +428,7 @@ void main() {
         portalColor = applyOverworldMediumAndFog(
             portalColor, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y,
             overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y),
-            isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
+            isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
         );
 #endif
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
@@ -617,7 +620,7 @@ void main() {
     vec2 airFogExposure = overworldAirFogExposure(vLm.y, eyeBrightnessSmooth.y);
     outRgba.rgb = applyOverworldMediumAndFog(
         outRgba.rgb, viewDir, vFeetPos, viewDist, far, atmo, cameraPosition.y, airFogExposure,
-        isEyeInWater, eyeBrightness, nightVision, blindness, darknessFactor
+        isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
     );
     outRgba.rgb = cloudSurface(outRgba.rgb, viewDir, viewDist, atmo);
     outColor0 = composeTranslucent(outRgba.rgb, outRgba.a, iceWeight);

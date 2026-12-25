@@ -8,9 +8,15 @@
 // =============================================================================
 
 #include "/lib/light_options.glsl"
-#if defined(VERTEX_SHADER) && defined(GBUFFER_TERRAIN) && defined(USE_LIGHT_GRID) && (defined(DIMENSION_NETHER) || defined(DIMENSION_END))
-#extension GL_ARB_shader_image_load_store : require
+#include "/lib/modules/voxel_light_options.glsl"
+#if defined(VERTEX_SHADER) && defined(GBUFFER_TERRAIN) && defined(USE_LIGHT_GRID)
 #define GBUFFER_RECORD_LIGHT
+#endif
+#if defined(VERTEX_SHADER) && defined(GBUFFER_TERRAIN) && defined(USE_VOXEL_LIGHT)
+#define GBUFFER_RECORD_VOXELS
+#endif
+#if defined(GBUFFER_RECORD_LIGHT) || defined(GBUFFER_RECORD_VOXELS)
+#extension GL_ARB_shader_image_load_store : require
 #endif
 
 #include "/lib/settings.glsl"
@@ -53,18 +59,23 @@ out vec3 vWorldNormal;
 flat out int vMatId;
 #ifdef GBUFFER_TERRAIN
 flat out int vNoMipmaps;
+#endif
+#if defined(GBUFFER_TERRAIN) || defined(GBUFFER_DAMAGED)
 out vec3 vFeetPos;
 #endif
 #ifdef GBUFFER_HAND
 out float vHandX;
 #endif
 
-#ifdef GBUFFER_RECORD_LIGHT
+#if defined(GBUFFER_RECORD_LIGHT) || defined(GBUFFER_RECORD_VOXELS)
 in vec4 at_midBlock;
+#endif
+#ifdef GBUFFER_RECORD_LIGHT
 #include "/lib/light_grid.glsl"
 layout(r32ui) uniform coherent uimage3D pilgrimSources;
 
 void recordTerrainLight(vec3 pos, int id) {
+    int origId = id;
     if (id >= 11000) id -= 1000;
     int slot = (id == BLOCK_LAVA || id == 10123) ? 9
              : (id == BLOCK_PORTAL) ? 6
@@ -75,8 +86,47 @@ void recordTerrainLight(vec3 pos, int id) {
     ivec3 cell = ivec3(floor(center));
     if (!lightCellInBounds(cell)) return;
     uvec3 sub = uvec3(fract(center) * 3.0);
-    uint bits = (1u << uint(slot)) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
+    uint colorMask = (origId == 11207) ? ((1u << 7u) | (1u << 9u)) : (1u << uint(slot));
+    uint bits = colorMask | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z) | (1u << 22u);
     imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+}
+#endif
+#ifdef GBUFFER_RECORD_VOXELS
+#include "/lib/modules/voxel_light_grid.glsl"
+layout(r32ui) uniform coherent uimage3D pilgrimVoxelBlocks;
+
+void recordTerrainVoxel(vec3 pos, int id, bool allowSolid) {
+    int origId = id;
+    if (origId == 11207) return;
+    if (id >= 11000) id -= 1000;
+    int slot = (id == BLOCK_LAVA || id == 10123) ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
+    ivec3 cell = ivec3(floor(voxelGridPos(pos + at_midBlock.xyz / 64.0, cameraPosition)));
+    if (!voxelCellInBounds(cell)) return;
+    uint bits = 0u;
+    if (slot >= 0 && slot < 12) {
+        bits |= (origId == 11207) ? ((1u << 8u) | (1u << 10u)) : (1u << uint(slot + 1));
+        if (origId == 11208) {
+            bits |= (3u << 13u);
+        } else if (origId == 10211 || origId == 11204) {
+            bits |= (2u << 13u);
+        } else if (id == 10123 || id == 10109 || slot == 1 || slot == 2 || slot == 6) {
+            bits |= (1u << 13u);
+        }
+    } else if (allowSolid) {
+        int mat = blockMaterialId(origId);
+        if (mat != BLOCK_FOLIAGE_GROUND && mat != BLOCK_FOLIAGE_CANOPY
+            && mat != BLOCK_WATER && mat != BLOCK_GLASS && mat != BLOCK_STAINED_GLASS
+            && mat != BLOCK_TINTED_GLASS && mat != BLOCK_ICE && mat != BLOCK_PORTAL) {
+            bits |= 1u;
+        }
+    }
+    if (bits != 0u) {
+        ivec3 texel = voxelSourceTexel(cell, cameraPosition);
+        uint writeBits = bits << 16u;
+        if ((imageLoad(pilgrimVoxelBlocks, texel).r & writeBits) != writeBits) {
+            imageAtomicOr(pilgrimVoxelBlocks, texel, writeBits);
+        }
+    }
 }
 #endif
 
@@ -141,8 +191,20 @@ void main() {
         recordTerrainLight(modelPos, mappedBlockId);
     }
 #endif
+#if defined(GBUFFER_RECORD_VOXELS) && defined(USE_MC_ENTITY)
+    if ((gl_VertexID & 3) == 0) {
+  #ifdef NO_WAVING
+        recordTerrainVoxel(modelPos, mappedBlockId, true);
+  #else
+        recordTerrainVoxel(modelPos, mappedBlockId, false);
+  #endif
+    }
+#endif
     vec4 viewPos = modelViewMatrix * vec4(modelPos, 1.0);
     vec3 feetPos = (gbufferModelViewInverse * viewPos).xyz;
+#ifdef GBUFFER_PARTICLES
+    vWorldNormal = -safeNormalize(feetPos, vec3(0.0, 0.0, -1.0));
+#endif
 
 #if defined(USE_MC_ENTITY) && defined(WAVE_ANIMATION) && !defined(NO_WAVING)
     if (isGroundFoliage || blockId == BLOCK_FOLIAGE_CANOPY) {
@@ -153,7 +215,7 @@ void main() {
         viewPos.xyz += mat3(gbufferModelView) * wave;
     }
 #endif
-#ifdef GBUFFER_TERRAIN
+#if defined(GBUFFER_TERRAIN) || defined(GBUFFER_DAMAGED)
     vFeetPos = feetPos;
 #endif
 #ifdef GBUFFER_HAND
@@ -167,6 +229,10 @@ void main() {
 
 uniform sampler2D gtexture;
 uniform float alphaTestRef;
+#if defined(GBUFFER_PARTICLES) && defined(RAIN_SPLASHES)
+uniform float rainStrength;
+#include "/lib/rain_splashes.glsl"
+#endif
 #ifdef GBUFFER_ENTITY
 uniform vec4 entityColor;
 #endif
@@ -192,6 +258,9 @@ flat in int vNoMipmaps;
 #include "/lib/noise.glsl"
 #include "/lib/material_gloss.glsl"
 #include "/lib/modules/surface_depth.glsl"
+#elif defined(GBUFFER_DAMAGED)
+in vec3 vFeetPos;
+#include "/lib/modules/surface_depth.glsl"
 #endif
 
 #ifdef GBUFFER_COLOR_ONLY
@@ -213,10 +282,35 @@ void main() {
     vec4 tex = texture(gtexture, vUv);
 #endif
 
+#if defined(GBUFFER_DAMAGED) && defined(SURFACE_PARALLAX)
+    vec3 nDamaged = safeNormalize(vWorldNormal, vec3(0.0, 1.0, 0.0));
+    if (!gl_FrontFacing) {
+        nDamaged = -nDamaged;
+    }
+    vec3 crackMul;
+    if (!evalDamagedCrackParallax(vFeetPos, nDamaged, vUv, tex, crackMul)) {
+        discard;
+    }
+    outColor0 = vec4(crackMul, 1.0);
+    return;
+#endif
 #ifndef NO_ALPHA_TEST
+#if defined(GBUFFER_PARTICLES) && defined(RAIN_SPLASHES)
+    vec2 atlasPos = vUv * vec2(textureSize(gtexture, 0));
+    vec2 pixel = fwidth(atlasPos);
+    bool splash = isSplashTexel(tex);
+    if (splash) {
+        float rainFactor = smoothstep(0.05, 0.35, rainStrength) * smoothstep(0.88, 0.96, vLm.y);
+        tex = evalSplashParticle(atlasPos, max(pixel.x, pixel.y), tex.r, rainFactor);
+    }
+    if (splash ? tex.a * vColor.a < 0.025 : tex.a < alphaTestRef) {
+        discard;
+    }
+#else
     if (tex.a < alphaTestRef) {
         discard;
     }
+#endif
 #endif
 
     vec3 albedoSrgb = tex.rgb * vColor.rgb;
@@ -260,6 +354,15 @@ void main() {
   #ifdef GBUFFER_HAND
     applyHeldItemEmission(matId, blockLight, albedoLinear, tex.rgb, vUv, vHandX, frameTimeCounter);
   #endif
+  #ifdef GBUFFER_PARTICLES
+    if (blockLight > 0.85 && luminance(albedoLinear) > 0.35) {
+      #ifdef RAIN_SPLASHES
+        if (!splash) matId = MAT_EMISSIVE;
+      #else
+        matId = MAT_EMISSIVE;
+      #endif
+    }
+  #endif
 
 #if defined(GBUFFER_TERRAIN)
     bool isMagmaCrack = false;
@@ -271,13 +374,13 @@ void main() {
         albedoLinear = applyGemTextureDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, 0.80, 0.40);
     } else if (matId == 10123) {
         albedoLinear = applyMagmaDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, tex.rgb, frameTimeCounter, isMagmaCrack);
-    } else if ((matId >= 10100 && matId <= 10109 && matId != 10108) || matId == 10122) {
+    } else if ((matId >= 10100 && matId <= 10109) || matId == 10122) {
         int veinId = (matId == 10109) ? 10105 : matId;
         albedoLinear = applyOreVeinDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, veinId, tex.rgb);
     }
 #endif
     // Write only 8 bytes/pixel total: R11F_G11F_B10F (4B) + RGBA8 (4B)
-#if defined(GBUFFER_ENTITY) || defined(GBUFFER_HAND)
+#if defined(GBUFFER_ENTITY) || defined(GBUFFER_HAND) || defined(GBUFFER_PARTICLES)
     outColor0 = vec4(max(albedoLinear, vec3(0.0)), clamp01(tex.a * vColor.a));
 #else
     outColor0 = vec4(max(albedoLinear, vec3(0.0)), 1.0);
@@ -287,13 +390,19 @@ void main() {
         vec2 pixel = floor(vUv * vec2(textureSize(gtexture, 0)));
         float grain = ign(pixel);
         vec2 gloss = materialGloss(matId, tex.rgb, grain);
-#ifdef ACTIVE_REDSTONE
-        // Only active redstone emits, and only on its red veins.
-        if (matId == 10109 && isVein(10105, tex.rgb)) outColor0.rgb += albedoLinear * 0.55;
-#endif
         bool isSolidIce = (matId == 10117 || matId == 10118);
         bool isBlueIce = (matId == 10118);
         bool ore = !isSolidIce && (matId < 10110 || matId == 10122);
+        bool oreVein = false;
+#if defined(ACTIVE_REDSTONE) || defined(GLOWING_ORES)
+        if (ore && matId != 10108) {
+            oreVein = isVein((matId == 10109) ? 10105 : matId, tex.rgb);
+        }
+#endif
+#ifdef ACTIVE_REDSTONE
+        // Only active redstone emits, and only on its red veins.
+        if (matId == 10109 && oreVein) outColor0.rgb += albedoLinear * 0.55;
+#endif
         int origMatId = matId;
         matId = MAT_DEFAULT;
         if (origMatId == 10123 && isMagmaCrack) {
@@ -301,7 +410,7 @@ void main() {
             outColor0.rgb *= 0.34;
         }
 #ifdef GLOWING_ORES
-        if (ore && origMatId != 10108 && isVein((origMatId == 10109) ? 10105 : origMatId, tex.rgb) && gloss.x <= 0.0) {
+        if (oreVein && gloss.x <= 0.0) {
             matId = MAT_EMISSIVE;
         }
 #endif
@@ -321,7 +430,7 @@ void main() {
         }
     }
 #endif
-#if defined(GBUFFER_TERRAIN) && defined(AUTO_NORMALS)
+#if defined(GBUFFER_TERRAIN) && defined(AUTO_NORMALS) && !defined(DIMENSION_NETHER)
     if (matId == MAT_DEFAULT) {
         n = applyAutoNormals(n, vFeetPos, vUv);
     }

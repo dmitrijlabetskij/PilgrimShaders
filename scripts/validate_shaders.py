@@ -90,7 +90,7 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
     disabled = {key: "UNDEF" for key in ("COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT",
                 "ORE_GLINTS", "SOLID_GLINTS", "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE")}
     for name in ("shadow", "shadow_solid", "shadow_cutout", "shadow_translucent", "shadow_entities",
-                 "deferred1", "gbuffers_terrain", "gbuffers_water", "gbuffers_entities_translucent",
+                 "deferred2", "gbuffers_terrain", "gbuffers_water", "gbuffers_entities_translucent",
                  "world-1/deferred", "world1/deferred", "world-1/gbuffers_water", "world1/gbuffers_water"):
         link(SHADERS_DIR / name, macros=features)
         link(SHADERS_DIR / name, disabled, features)
@@ -104,32 +104,37 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
         begin_source = tmp_dir / "begin.comp"
         begin_source.write_text(expand_includes(SHADERS_DIR / "begin.csh", options, features))
         run_glslang(f"Light grid clear {distance}", "-l", begin_source)
-        source = tmp_dir / "deferred1.comp"
-        source.write_text(expand_includes(SHADERS_DIR / "deferred1.csh", options, features))
+        source = tmp_dir / "deferred2.comp"
+        source.write_text(expand_includes(SHADERS_DIR / "deferred2.csh", options, features))
         run_glslang(f"Light grid {distance}", "-l", source)
         for dim in ("world-1", "world1"):
             dim_comp = tmp_dir / f"{dim}_deferred.comp"
             dim_comp.write_text(expand_includes(SHADERS_DIR / dim / "deferred.csh", options, features))
             run_glslang(f"Light grid {dim} {distance}", "-l", dim_comp)
-        link(SHADERS_DIR / "deferred1", options, features)
-    for c_range, c_step in ((24, 1), (48, 2), (128, 1), (128, 2), (128, 4), (None, None)):
-        options = {"CLOUD_COLLISION_RANGE": str(c_range), "CLOUD_COLLISION_STEP": str(c_step)} if c_range else {"CLOUD_COLLISION": "UNDEF"}
-        begin1_source = tmp_dir / "begin1.comp"
-        begin1_source.write_text(expand_includes(SHADERS_DIR / "begin1.csh", options, features))
-        run_glslang(f"Cloud grid clear {c_range}/{c_step}", "-l", begin1_source)
-        deferred_comp_source = tmp_dir / "deferred.comp"
-        deferred_comp_source.write_text(expand_includes(SHADERS_DIR / "deferred.csh", options, features))
-        run_glslang(f"Cloud grid field {c_range}/{c_step}", "-l", deferred_comp_source)
-        link(SHADERS_DIR / "deferred", options, features)
+        link(SHADERS_DIR / "deferred2", options, features)
+    # Test light grid with glints disabled (USE_LIGHT_DIRECTION off)
+    no_glints = {"ORE_GLINTS": "UNDEF", "SOLID_GLINTS": "UNDEF", "TERRAIN_GLINTS": "UNDEF"}
+    no_glints_comp = tmp_dir / "deferred2_noglints.comp"
+    no_glints_comp.write_text(expand_includes(SHADERS_DIR / "deferred2.csh", no_glints, features))
+    run_glslang("Light grid no-glints", "-l", no_glints_comp)
+    link(SHADERS_DIR / "deferred2", no_glints, features)
+    for voxel_opts in ({}, {"VOXEL_LIGHTING": "UNDEF"}):
+        for comp_name in ("begin1.csh", "prepare.csh", "prepare1.csh"):
+            vcomp = tmp_dir / f"voxel_{comp_name}.comp"
+            vcomp.write_text(expand_includes(SHADERS_DIR / comp_name, voxel_opts, features))
+            run_glslang(f"Voxel {comp_name} {voxel_opts}", "-l", vcomp)
+    for voxel_opts in ({}, {"VOXEL_HALF_RES": "DEF"}, {"VOXEL_LIGHTING": "UNDEF"}):
+        link(SHADERS_DIR / "deferred1", voxel_opts, features)
+        link(SHADERS_DIR / "deferred2", voxel_opts, features)
 
     # Iris provides this macro externally. It has no #define to replace in settings.
     link(SHADERS_DIR / "shadow", macros=["MC_RENDER_STAGE_ENTITIES 12"])
-    for name in ("shadow", "shadow_cutout", "shadow_translucent", "gbuffers_water", "deferred2"):
+    for name in ("shadow", "shadow_cutout", "shadow_translucent", "gbuffers_water", "deferred3"):
         for options in ({}, {"ICE_THICKNESS": "UNDEF"}, {"GLASS_THICKNESS": "UNDEF"},
                         {"ICE_THICKNESS": "UNDEF", "GLASS_THICKNESS": "UNDEF"}):
             link(SHADERS_DIR / name, options, ["IRIS_FEATURE_CUSTOM_IMAGES"])
     link(SHADERS_DIR / "gbuffers_entities_translucent", macros=["FORWARD_SHADOWS"])
-    for name in ("deferred1", "gbuffers_water", "gbuffers_entities_translucent", "shadow", "shadow_cutout", "composite", "final"):
+    for name in ("deferred2", "gbuffers_water", "gbuffers_entities_translucent", "shadow", "shadow_cutout", "composite", "final"):
         link(SHADERS_DIR / name, {"WEATHER_SHADOWS": "UNDEF"}, features + ["FORWARD_SHADOWS"])
     variants = [
         {"GOD_RAYS": "UNDEF"}, {"CLOUDS_ENABLED": "UNDEF"}, {"SCREEN_SPACE_SHADOWS": "UNDEF"},
@@ -147,14 +152,14 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
             "COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT", "ORE_GLINTS", "SOLID_GLINTS",
             "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE",
             "AUTO_NORMALS", "SURFACE_PARALLAX", "ROUNDED_RAIN", "FINE_SNOW", "RAIN_SPLASHES",
-            "CLOUD_COLLISION", "GLASS_SHADOWS",
+            "GLASS_SHADOWS", "VOXEL_LIGHTING",
         )},
         # all_on: all optional modules enabled simultaneously
         {"GLOWING_ORES": "DEF", "SHADOW_PCSS": "1"},
     ]
     variants.extend({"SHADOW_PCSS": "1", "SHADOW_SAMPLES": str(taps)} for taps in (2, 3, 4))
     for options in variants:
-        for name in ("deferred", "deferred1", "composite", "gbuffers_water", "gbuffers_entities_translucent",
+        for name in ("deferred", "deferred1", "deferred2", "composite", "gbuffers_water", "gbuffers_entities_translucent",
                      "gbuffers_terrain", "gbuffers_hand", "shadow", "shadow_solid", "shadow_cutout",
                      "shadow_translucent", "shadow_entities", "world-1/deferred", "world1/deferred", "final"):
             link(SHADERS_DIR / name, options, features)

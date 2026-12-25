@@ -7,21 +7,12 @@ float fxaaLuma(vec3 c) {
 }
 
 // Distance-adaptive perceptual-luma FXAA 3.11: gentle up close, stronger at distance.
-vec3 sampleFxaa(vec2 uv, vec2 invRes, float depth) {
-    float linearZ = (depth >= 0.999999) ? float(FXAA_FAR_DIST) : (1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6));
-    float span = max(float(FXAA_FAR_DIST) - float(FXAA_NEAR_DIST), 1.0);
-    float t = clamp01((linearZ - float(FXAA_NEAR_DIST)) / span);
-    float smoothT = t * t * (3.0 - 2.0 * t);
-    float distFactor = pow(max(smoothT, 1e-5), float(FXAA_CURVE)) * step(1e-5, smoothT);
-    float strength = mix(float(FXAA_NEAR_STRENGTH), float(FXAA_FAR_STRENGTH), distFactor);
-
+vec3 sampleFxaa(vec2 uv, vec2 invRes, ivec2 texel) {
     vec3 rgbM = textureLod(colortex0, uv, 0.0).rgb;
-    if (strength <= 0.001) {
+    float maxStrength = max(float(FXAA_NEAR_STRENGTH), float(FXAA_FAR_STRENGTH));
+    if (maxStrength <= 0.001) {
         return rgbM;
     }
-    float edgeThresh = mix(0.18, 0.063, strength);
-    float subpixCap = 0.80 * strength * strength;
-    float edgeScale = mix(0.35, 1.00, strength);
 
     float lumaM = fxaaLuma(rgbM);
     float lumaN = fxaaLuma(textureLod(colortex0, uv + vec2(0.0, invRes.y), 0.0).rgb);
@@ -32,9 +23,28 @@ vec3 sampleFxaa(vec2 uv, vec2 invRes, float depth) {
     float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
     float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
     float lumaRange = lumaMax - lumaMin;
+    float minEdgeThresh = mix(0.18, 0.063, maxStrength);
+    if (lumaRange < max(0.0312, lumaMax * minEdgeThresh)) {
+        return rgbM;
+    }
+
+    // Read depth and compute distance-adaptive curve only on edge pixels.
+    float depth = texelFetch(depthtex0, texel, 0).r;
+    float linearZ = (depth >= 0.999999) ? float(FXAA_FAR_DIST) : (1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6));
+    float span = max(float(FXAA_FAR_DIST) - float(FXAA_NEAR_DIST), 1.0);
+    float t = clamp01((linearZ - float(FXAA_NEAR_DIST)) / span);
+    float smoothT = t * t * (3.0 - 2.0 * t);
+    float distFactor = pow(max(smoothT, 1e-5), float(FXAA_CURVE)) * step(1e-5, smoothT);
+    float strength = mix(float(FXAA_NEAR_STRENGTH), float(FXAA_FAR_STRENGTH), distFactor);
+    if (strength <= 0.001) {
+        return rgbM;
+    }
+    float edgeThresh = mix(0.18, 0.063, strength);
     if (lumaRange < max(0.0312, lumaMax * edgeThresh)) {
         return rgbM;
     }
+    float subpixCap = 0.80 * strength * strength;
+    float edgeScale = mix(0.35, 1.00, strength);
 
     float lumaNW = fxaaLuma(textureLod(colortex0, uv + vec2(-invRes.x, invRes.y), 0.0).rgb);
     float lumaNE = fxaaLuma(textureLod(colortex0, uv + vec2(invRes.x, invRes.y), 0.0).rgb);
