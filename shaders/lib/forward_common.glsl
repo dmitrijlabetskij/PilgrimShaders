@@ -131,7 +131,7 @@ void main() {
   #elif defined(DIMENSION_END)
     vVertexLight = shadeNetherOrEndSurface(vlin, true, fogColor);
   #else
-    vVertexLight = shadeOverworldSurface(vlin, atmo);
+    vVertexLight = shadeOverworldSurface(vlin, atmo, GLOSS_GLASS, isEyeInWater == 1, cameraPosition.y + vFeetPos.y);
   #endif
 #endif
 
@@ -343,7 +343,7 @@ void main() {
     #else
     lin.shadowFactor = 1.0; // Skip shadow read on particles for speed
     #endif
-    vec3 lit = shadeOverworldSurface(lin, atmo);
+    vec3 lit = shadeOverworldSurface(lin, atmo, GLOSS_GLASS, isEyeInWater == 1, cameraPosition.y + vFeetPos.y);
 
     // Subtle self-glow for bright particles (flames/sparks/enchant)
     if (vLm.x > 0.85 && luminance(albedoLinear) > 0.35) {

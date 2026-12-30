@@ -417,7 +417,7 @@ void main() {
         skyColor = evalEndSky(viewDir, frameTimeCounter);
 #else
         if (isEyeInWater == 1) {
-            skyColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeBrightnessSmooth, nightVision);
+            skyColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeBrightnessSmooth, nightVision, cameraPosition.y);
         } else if (isEyeInWater == 2) {
             skyColor = vec3(1.10, 0.28, 0.04);
         } else if (isEyeInWater == 3) {
@@ -554,7 +554,7 @@ void main() {
         }
     }
 
-    vec3 lit = shadeOverworldSurface(lin, atmo) * distantShade;
+    vec3 lit = shadeOverworldSurface(lin, atmo, GLOSS_GLASS, isEyeInWater == 1, cameraPosition.y + feetPos.y) * distantShade;
     vec2 airFogExposure = overworldAirFogExposure(skyLight, eyeBrightnessSmooth.y);
     lit = applyOverworldMediumAndFog(
         lit, viewDir, feetPos, viewDist, far, atmo, cameraPosition.y, airFogExposure,

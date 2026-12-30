@@ -729,8 +729,8 @@ vec3 applyOverworldFog(
 
 // Base underwater tint, also used to tint the water surface from outside.
 vec3 evalUnderwaterFogColor(vec3 viewDir, AtmosphereState atmo) {
-    vec3 lightRef = atmo.ambientSkyColor * 0.42 + atmo.directLightColor * 0.055;
-    vec3 baseUw = lightRef * vec3(0.16, 0.52, 0.72) + vec3(0.002, 0.006, 0.012);
+    vec3 lightRef = atmo.ambientSkyColor * 0.62 + atmo.directLightColor * 0.095;
+    vec3 baseUw = lightRef * vec3(0.24, 0.62, 0.82) + vec3(0.004, 0.012, 0.020);
     float vertShade = 1.0 + 0.32 * max(viewDir.y, 0.0) - 0.36 * max(-viewDir.y, 0.0);
     return baseUw * vertShade;
 }
@@ -746,12 +746,23 @@ vec3 rainWaterTint(AtmosphereState atmo) {
     return mix(vec3(1.0), waterMediumTint(atmo), 0.42);
 }
 
-float underwaterSkyVisibility(int skyBrightness) {
-    return smoothstep(0.0, 0.65, float(skyBrightness) / 240.0);
+float underwaterDepthVisibility(float skyLight, float worldY) {
+    float s = clamp01(skyLight);
+    float caveCap = clamp01(s * 15.0);
+    if (worldY > 62.0) {
+        return pow(mix(0.50, 1.0, s), 2.2) * caveCap;
+    }
+    float deepOcean = clamp01((worldY - 32.0) / 30.0);
+    float openMask = mix(1.0, caveCap, smoothstep(51.0, 55.0, worldY));
+    return pow(deepOcean, 2.2) * openMask;
 }
 
-vec3 evalLitUnderwaterFogColor(vec3 viewDir, AtmosphereState atmo, ivec2 eyeLight, float nightVision) {
-    float skyVisibility = max(underwaterSkyVisibility(eyeLight.y), nightVision);
+float underwaterSkyVisibility(int skyBrightness, float worldY) {
+    return underwaterDepthVisibility(float(skyBrightness) / 240.0, worldY);
+}
+
+vec3 evalLitUnderwaterFogColor(vec3 viewDir, AtmosphereState atmo, ivec2 eyeLight, float nightVision, float cameraY) {
+    float skyVisibility = max(underwaterSkyVisibility(eyeLight.y, cameraY), nightVision);
     float blockLight = float(eyeLight.x) / 240.0;
     vec3 blockScatter = vec3(0.055, 0.045, 0.032) * (blockLight * blockLight);
     return evalUnderwaterFogColor(viewDir, atmo) * skyVisibility + blockScatter;
@@ -774,10 +785,10 @@ vec3 applyOverworldMediumAndFog(
     float darknessFactor
 ) {
     if (eyeInWater == 1) {
-        float waterFog = 1.0 - exp(-viewDist * 0.080);
+        float waterFog = 1.0 - exp(-viewDist * 0.042);
         float borderFade = smoothstep(0.70, 0.96, viewDist / max(farPlane, 32.0));
         waterFog = clamp01(max(waterFog, borderFade));
-        vec3 uwFogColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeLight, nightVision);
+        vec3 uwFogColor = evalLitUnderwaterFogColor(viewDir, atmo, eyeLight, nightVision, cameraY);
         color = mix(color, uwFogColor, waterFog);
     } else if (eyeInWater == 2) {
         color = mix(color, vec3(1.10, 0.28, 0.04), clamp01(1.0 - exp(-viewDist * 0.45)));

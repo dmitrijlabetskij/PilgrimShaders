@@ -24,6 +24,7 @@
 #if defined(RAY_PASS) || defined(RESOLVE_RAYS)
 uniform int isEyeInWater;
 uniform ivec2 eyeBrightnessSmooth;
+uniform vec3 cameraPosition;
 uniform float blindness;
 uniform float darknessFactor;
 uniform mat4 gbufferProjection;
@@ -50,7 +51,6 @@ uniform float rainStrength;
 
 out vec3 vWorldRay;
 #ifdef RAY_PASS
-uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 #include "/lib/cloud_resolve.glsl"
 #endif
@@ -89,7 +89,7 @@ void main() {
                  * (1.0 - 0.85 * rainStrength)
                  * (1.0 - clamp01(max(blindness, darknessFactor)));
     if (isEyeInWater == 1) {
-        sunVis *= underwaterSkyVisibility(eyeBrightnessSmooth.y);
+        sunVis *= underwaterSkyVisibility(eyeBrightnessSmooth.y, cameraPosition.y);
     } else {
         sunVis *= directSkylightVisibility(float(eyeBrightnessSmooth.y) / 240.0)
                 * weatherSunDetail(rainStrength);

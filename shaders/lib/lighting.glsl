@@ -519,7 +519,7 @@ float emissionValue(vec3 c) {
 #endif
 }
 
-vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float surfaceGloss) {
+vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float surfaceGloss, bool underwater, float worldY) {
     vec3 N = inData.worldNormal;
     vec3 L = atmo.shadowLightDir;
     vec3 V = -inData.viewDir; // Toward camera
@@ -544,8 +544,9 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
 
     // Weak skylight lights the surface diffusely. Direct light requires
     // local exposure and a visible light source in the shadow map.
-    float skyVis = diffuseSkylightVisibility(inData.skyLight);
-    float skyLightMask = directSkylightVisibility(inData.skyLight);
+    float uwVis = underwaterDepthVisibility(inData.skyLight, worldY);
+    float skyVis = underwater ? uwVis : diffuseSkylightVisibility(inData.skyLight);
+    float skyLightMask = underwater ? uwVis : directSkylightVisibility(inData.skyLight);
     float shadow = isHand
         ? inData.shadowFactor
         : mix(1.0, inData.shadowFactor, atmo.shadowFade) * skyLightMask;
@@ -671,8 +672,12 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
     return color;
 }
 
+vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float surfaceGloss) {
+    return shadeOverworldSurface(inData, atmo, surfaceGloss, false, 62.0);
+}
+
 vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo) {
-    return shadeOverworldSurface(inData, atmo, GLOSS_GLASS);
+    return shadeOverworldSurface(inData, atmo, GLOSS_GLASS, false, 62.0);
 }
 
 vec3 getNetherFogAndSkyColor(vec3 fogCol) {
