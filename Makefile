@@ -43,3 +43,14 @@ clean:
 	rm -rf $(OUT_DIR) $(PACK_ZIP)
 
 .PHONY: all validate spirv pack clean
+
+.PHONY: benchmark benchmark-list
+benchmark:
+	$(PYTHON) -B scripts/benchmark.py $(BENCH_ARGS)
+
+benchmark-list:
+	$(PYTHON) -B scripts/benchmark.py --list
+
+.PHONY: benchmark-test
+benchmark-test:
+	$(PYTHON) -B scripts/test_benchmark.py

@@ -14,6 +14,16 @@ out vec3 vRay;
 out vec2 vUV;
 flat out vec3 vShadowDir, vDirect, vAmbient, vHorizon;
 void main() {
+#ifndef CLOUDS_ENABLED
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vRay = vec3(0.0);
+    vUV = vec2(0.0);
+    vShadowDir = vec3(0.0);
+    vDirect = vec3(0.0);
+    vAmbient = vec3(0.0);
+    vHorizon = vec3(0.0);
+    return;
+#endif
     gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
     vec2 ndc = gl_Position.xy / gl_Position.w;
     vUV = ndc * 0.5 + 0.5;

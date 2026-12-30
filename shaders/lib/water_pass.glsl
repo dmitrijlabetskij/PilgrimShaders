@@ -4,12 +4,16 @@
 #include "/lib/thickness_options.glsl"
 #include "/lib/light_options.glsl"
 #if defined(VERTEX_SHADER) && defined(USE_LIGHT_GRID)
-#extension GL_ARB_shader_image_load_store : require
 #define WATER_RECORD_LIGHT
 #endif
+#if defined(VERTEX_SHADER) && defined(TRACE_ICE)
+#define WATER_READ_ICE_MASK
+#endif
 #if defined(FRAGMENT_SHADER) && (defined(TRACE_ICE) || defined(TRACE_GLASS))
-#extension GL_ARB_shader_image_load_store : require
 #define READ_BOUNDARIES
+#endif
+#if defined(WATER_RECORD_LIGHT) || defined(WATER_READ_ICE_MASK) || defined(READ_BOUNDARIES)
+#extension GL_ARB_shader_image_load_store : require
 #endif
 
 #include "/lib/settings.glsl"
@@ -37,7 +41,7 @@ in vec4 mc_Entity;
 #ifdef WATER_RECORD_LIGHT
 in vec4 at_midBlock;
 #include "/lib/light_grid.glsl"
-layout(r32ui) uniform coherent uimage3D pilgrimSources;
+layout(r32ui) uniform uimage3D pilgrimSources;
 
 void recordPortalLight(vec3 pos) {
     vec3 center = lightGridPosition(pos + at_midBlock.xyz / 64.0, cameraPosition);
@@ -45,8 +49,16 @@ void recordPortalLight(vec3 pos) {
     if (!lightCellInBounds(cell)) return;
     uvec3 sub = uvec3(fract(center) * 3.0);
     uint bits = (1u << 6u) | (1u << 21u) | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z);
-    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+    ivec3 texel = lightSourceTexel(cell, cameraPosition);
+    if ((imageLoad(pilgrimSources, texel).r & bits) != bits) {
+        imageAtomicOr(pilgrimSources, texel, bits);
+    }
 }
+#endif
+#ifdef WATER_READ_ICE_MASK
+#include "/lib/volume_grid.glsl"
+layout(r32ui) uniform readonly uimage3D boundaryImage;
+flat out uint vIceTiles;
 #endif
 
 uniform mat4 modelViewMatrix;
@@ -102,6 +114,9 @@ void main() {
     vIsWater = (blockId == BLOCK_WATER) ? 1.0 : 0.0;
     vIsPortal = (blockId == BLOCK_PORTAL) ? 1.0 : 0.0;
     vBlockId = blockId;
+#ifdef WATER_READ_ICE_MASK
+    vIceTiles = (blockId == BLOCK_ICE) ? imageLoad(boundaryImage, ICE_MASK).r : 0u;
+#endif
 
     vec3 viewNormal = safeNormalize(normalMatrix * vaNormal, vec3(0.0, 1.0, 0.0));
     vWorldNormal = safeNormalize(mat3(gbufferModelViewInverse) * viewNormal, vec3(0.0, 1.0, 0.0));
@@ -164,7 +179,10 @@ uniform float viewWidth;
 #endif
 #ifdef READ_BOUNDARIES
 #include "/lib/volume_grid.glsl"
-layout(r32ui) uniform coherent readonly uimage3D boundaryImage;
+layout(r32ui) uniform readonly uimage3D boundaryImage;
+#ifdef TRACE_ICE
+flat in uint vIceTiles;
+#endif
 #endif
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
@@ -236,20 +254,18 @@ uint readVolumeFacesCached(ivec3 cell, uint material, inout ivec3 cachedTexel, i
 }
 
 float estimateVolumePath(vec3 viewDir, vec3 baseNormal, float viewDist, uint material,
-                         float singleBlockPath, out float iceWeight) {
+                         float singleBlockPath, float opaqueDepth, out float iceWeight) {
     iceWeight = 0.0;
     if (viewDist >= VOLUME_FAR) return singleBlockPath;
     float weight = 1.0 - smoothstep(VOLUME_NEAR, VOLUME_FAR, viewDist);
 #ifdef TRACE_ICE
     if (material == VOLUME_ICE) {
         vec2 uv = gl_FragCoord.xy / vec2(viewWidth, viewHeight);
-        if ((imageLoad(boundaryImage, ICE_MASK).r & iceTile(uv)) == 0u) return singleBlockPath;
+        if ((vIceTiles & iceTile(uv)) == 0u) return singleBlockPath;
         iceWeight = weight;
     }
 #endif
-    // Translucent discard can inhibit early depth tests. Reject occluded surfaces before DDA.
-    float opaqueDepth = texelFetch(depthtex1, ivec2(gl_FragCoord.xy), 0).r;
-    if (gl_FragCoord.z > opaqueDepth) return singleBlockPath;
+    if (gl_FragCoord.z > opaqueDepth || dot(baseNormal, viewDir) >= 0.0) return singleBlockPath;
     // Start just inside the entry face, in the same camera-relative block grid
     // used by the shadow pass. Unmarked interior cells can lie inside solid blocks.
     vec3 pos = vFeetPos + fract(cameraPosition) + viewDir * 0.004;
@@ -358,7 +374,7 @@ void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 f
     ivec3 camCell = ivec3(floor(cameraPosition));
     vec3 localBase = feetPos + fract(cameraPosition);
     const float depths[3] = float[3](0.16, 0.40, 0.72);
-    vec3 absorb = vec3(1.10, 0.65, 0.40);
+    const vec3 absorb = vec3(1.10, 0.65, 0.40);
     vec3 deepTint = vec3(0.24, 0.52, 0.74);
     vec3 crackTint = vec3(0.76, 0.93, 1.00);
 
@@ -368,6 +384,7 @@ void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 f
     for (int k = 0; k < 3; ++k) {
         float d = depths[k];
         float depthMask = smoothstep(d - 0.15, d + 0.15, thickness);
+        if (depthMask <= 0.0) break;
         vec3 sp = localBase + refracted * d;
         float n1 = valueNoise3DWorld(camCell * 2 + ivec3(0, k * 4, k * 2), sp * 2.0);
         float ridge = 1.0 - abs(n1 * 2.0 - 1.0);
@@ -389,6 +406,11 @@ void applyTranslucentIceDepth(inout vec3 albedoLinear, inout float alpha, vec3 f
 #endif
 
 void main() {
+    float opaqueDepth = texelFetch(depthtex1, ivec2(gl_FragCoord.xy), 0).r;
+    if (gl_FragCoord.z > opaqueDepth + 1e-6) {
+        discard;
+    }
+
     float viewDist = length(vFeetPos);
     vec3 viewDir = vFeetPos / max(viewDist, 1e-4);
 
@@ -462,7 +484,7 @@ void main() {
     if (vBlockId == BLOCK_ICE) {
         float thickness = 1.0 / max(clamp01(dot(baseNormal, -viewDir)), 0.60);
 #ifdef TRACE_ICE
-        thickness = estimateVolumePath(viewDir, baseNormal, viewDist, VOLUME_ICE, thickness, iceWeight);
+        thickness = estimateVolumePath(viewDir, baseNormal, viewDist, VOLUME_ICE, thickness, opaqueDepth, iceWeight);
 #endif
         float extinction = mix(0.55, 1.10, glassAlpha);
         glassAlpha = 1.0 - exp(-extinction * max(thickness, 0.55));
@@ -474,7 +496,7 @@ void main() {
     if ((vBlockId == BLOCK_STAINED_GLASS || vBlockId == BLOCK_TINTED_GLASS)
         && viewDist < VOLUME_FAR && glassAlpha < 1.0) {
         float cosine = max(abs(dot(baseNormal, viewDir)), 0.001);
-        float path = estimateVolumePath(viewDir, baseNormal, viewDist, volumeType(vBlockId), 1.0 / cosine, iceWeight);
+        float path = estimateVolumePath(viewDir, baseNormal, viewDist, volumeType(vBlockId), 1.0 / cosine, opaqueDepth, iceWeight);
         float thickness = path * cosine;
         // Keep the original texture opacity for one block. Each extra block
         // multiplies transmission, with no opaque scene copy for glass.
@@ -539,7 +561,6 @@ void main() {
         if (isEyeInWater == 1) {
             waterPathDist = viewDist;
         } else {
-            float opaqueDepth = texelFetch(depthtex1, ivec2(gl_FragCoord.xy), 0).r;
             if (opaqueDepth >= 0.999999) {
                 waterPathDist = 48.0;
             } else {

@@ -21,6 +21,13 @@
 #endif
 
 #if defined(VERTEX_SHADER)
+#if defined(RAY_PASS) || defined(RESOLVE_RAYS)
+uniform int isEyeInWater;
+uniform ivec2 eyeBrightnessSmooth;
+uniform float blindness;
+uniform float darknessFactor;
+uniform mat4 gbufferProjection;
+#endif
 #ifdef RESOLVE_RAYS
 flat out int vAirRaysActive;
 flat out vec3 vSunDir;
@@ -45,17 +52,15 @@ out vec3 vWorldRay;
 #ifdef RAY_PASS
 uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
-uniform int isEyeInWater;
 #include "/lib/cloud_resolve.glsl"
 #endif
 #endif
 
 #if defined(RAY_PASS)
-uniform mat4 gbufferProjection;
-
 out vec2 vScreenUV;
 flat out vec2 vSunScreenUV;
 flat out float vSunScreenValid;
+flat out float vSunVis;
 flat out vec3 vSunDir;
 flat out vec3 vDirectColor;
 flat out vec3 vMieColor;
@@ -78,10 +83,39 @@ void main() {
         -1.0
     );
     vWorldRay = mat3(gbufferModelViewInverse) * viewRay;
+
+    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    float sunVis = smoothstep(-0.04, 0.14, sunDir.y)
+                 * (1.0 - 0.85 * rainStrength)
+                 * (1.0 - clamp01(max(blindness, darknessFactor)));
+    if (isEyeInWater == 1) {
+        sunVis *= underwaterSkyVisibility(eyeBrightnessSmooth.y);
+    } else {
+        sunVis *= directSkylightVisibility(float(eyeBrightnessSmooth.y) / 240.0)
+                * weatherSunDetail(rainStrength);
+    }
+    vec3 sunView = safeNormalize(sunPosition, vec3(0.0, 1.0, 0.0)) * 100.0;
+    vec4 sunClip = gbufferProjection * vec4(sunView, 1.0);
+    bool sunScreenValid = (sunClip.w > 0.08);
+    bool raysActive = (isEyeInWater <= 1) && (sunVis > 0.001) && (isEyeInWater == 1 || sunScreenValid);
 #endif
 
 #if defined(RAY_PASS)
-    vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
+    if (!raysActive) {
+        vScreenUV = vec2(0.0);
+        vSunScreenUV = vec2(0.0);
+        vSunScreenValid = 0.0;
+        vSunVis = 0.0;
+        vSunDir = sunDir;
+        vDirectColor = vec3(0.0);
+        vMieColor = vec3(0.0);
+        vRainStrength = rainStrength;
+#ifdef CLOUD_IMMERSION
+        vCloudFog = vec4(0.0);
+#endif
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
     vec3 shadowDir = viewDirToWorld(shadowLightPosition, gbufferModelViewInverse);
     AtmosphereState atmo = buildAtmosphere(sunDir, shadowDir, rainStrength);
 #ifdef CLOUD_IMMERSION
@@ -92,18 +126,13 @@ void main() {
     vDirectColor  = atmo.directLightColor;
     vMieColor     = atmo.mieColor;
     vRainStrength = atmo.rainStrength;
-
-    // Project view-space sun position once per vertex (4 quad vertices) for screen-space god rays
-    vec3 sunView = safeNormalize(sunPosition, vec3(0.0, 1.0, 0.0)) * 100.0;
-    vec4 sunClip = gbufferProjection * vec4(sunView, 1.0);
-    vSunScreenValid = (sunClip.w > 0.08) ? 1.0 : 0.0;
+    vSunVis       = sunVis;
+    vSunScreenValid = sunScreenValid ? 1.0 : 0.0;
     vSunScreenUV = (sunClip.xy / max(sunClip.w, 0.08)) * 0.5 + 0.5;
 #endif
 #ifdef RESOLVE_RAYS
-    vec3 sunWorld = viewDirToWorld(sunPosition, gbufferModelViewInverse);
-    vSunDir = sunWorld;
-    vAirRaysActive = int(sunPosition.z < 0.0 && sunWorld.y > -0.04
-                         && weatherSunDetail(rainStrength) > 0.0);
+    vSunDir = sunDir;
+    vAirRaysActive = int(raysActive);
 #endif
     gl_Position = clipPos;
 }
@@ -141,6 +170,7 @@ uniform ivec2 eyeBrightnessSmooth;
 in vec2 vScreenUV;
 flat in vec2 vSunScreenUV;
 flat in float vSunScreenValid;
+flat in float vSunVis;
 flat in vec3 vSunDir;
 flat in vec3 vDirectColor;
 flat in vec3 vMieColor;
@@ -192,7 +222,6 @@ float evalScreenOcclusionShafts(bool underwater, float maxSpan, float jitter) {
     vec2 stepUV = rayToSun * (min(rayLen, maxSpan) / max(rayLen, 1e-4)) / float(GOD_RAY_STEPS);
 
     float accum = 0.0;
-    float weightSum = 0.0;
     float decay = 1.0;
 
     for (int i = 0; i < GOD_RAY_STEPS; ++i) {
@@ -201,11 +230,10 @@ float evalScreenOcclusionShafts(bool underwater, float maxSpan, float jitter) {
             ? textureLod(depthtex1, sampleUV, 0.0).r
             : textureLod(depthtex0, sampleUV, 0.0).r;
         accum += step(0.999999, d) * decay;
-        weightSum += decay;
         decay *= 0.80;
     }
 
-    return accum / max(weightSum, 1e-4);
+    return accum * (1.0 / 4.1611392);
 }
 
 vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
@@ -213,16 +241,8 @@ vec3 evalScreenSpaceGodRays(vec3 viewDir, ivec2 texel) {
         return vec3(0.0);
     }
 
-    float sunVis = smoothstep(-0.04, 0.14, vSunDir.y)
-                 * (1.0 - 0.85 * vRainStrength)
-                 * (1.0 - clamp01(max(blindness, darknessFactor)));
+    float sunVis = vSunVis;
     bool underwater = (isEyeInWater == 1);
-    if (underwater) {
-        sunVis *= underwaterSkyVisibility(eyeBrightnessSmooth.y);
-    } else {
-        sunVis *= directSkylightVisibility(float(eyeBrightnessSmooth.y) / 240.0)
-                * weatherSunDetail(vRainStrength);
-    }
     if (sunVis <= 0.001) {
         return vec3(0.0);
     }
@@ -340,19 +360,21 @@ void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec2 invRes = 1.0 / vec2(textureSize(colortex0, 0));
     vec2 uv = gl_FragCoord.xy * invRes;
+    float sceneDepth = -1.0;
 #ifdef USE_FXAA
-    vec3 hdrColor = sampleFxaa(uv, invRes, texel);
+    vec3 hdrColor = sampleFxaa(uv, invRes, texel, sceneDepth);
 #else
     vec3 hdrColor = texelFetch(colortex0, texel, 0).rgb;
 #endif
 #ifdef RESOLVE_RAYS
-    if (isEyeInWater != 0 || vAirRaysActive != 0) {
+    if (vAirRaysActive != 0) {
         float rayLen = length(vWorldRay);
         vec3 rays = resolveSunRays(uv, rayLen);
         // Keep the distance mask at native resolution to avoid bleeding onto the hand and walls.
         if (any(greaterThan(rays, vec3(0.0)))) {
             bool underwater = isEyeInWater == 1;
-            float depth = underwater ? texelFetch(depthtex1, texel, 0).r : texelFetch(depthtex0, texel, 0).r;
+            float depth = underwater ? texelFetch(depthtex1, texel, 0).r
+                        : ((sceneDepth >= 0.0) ? sceneDepth : texelFetch(depthtex0, texel, 0).r);
             float distanceToScene = rayDistanceFromDepth(depth, rayLen);
             hdrColor += rays * (underwater ? smoothstep(0.8, 10.0, distanceToScene)
                                            : smoothstep(1.5, 20.0, distanceToScene));

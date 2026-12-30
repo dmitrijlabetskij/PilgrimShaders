@@ -28,7 +28,22 @@ bool isHeldItemEmissivePixel(int id, vec3 c) {
     }
 }
 
-void applyHeldItemEmission(inout int matId, inout float blockLight, inout vec3 albedoLinear, vec3 texRgb, vec2 uv, float handX, float timeSec) {
+#ifdef GBUFFER_ENTITY
+uniform int entityId;
+uniform int currentRenderedItemId;
+
+// Iris uses the default block state for BlockItem, item.properties otherwise.
+int droppedItemPalette() {
+    if (entityId != 4900) return 0;
+    int id = currentRenderedItemId;
+    if (id == 10123) return 11012; // magma
+    if (id >= 10200 && id <= 10210 && id != 10209) return id + 800;
+    if (id >= 11200 && id <= 11210) return id - 200;
+    if (id >= 11000 && id <= 11012) return id;
+    return 0;
+}
+#else
+int heldItemPalette(float handX) {
     int activeHeldId = 0;
     if (heldItemId >= 11000 && heldItemId2 >= 11000) {
         activeHeldId = (handX >= 0.0) ? heldItemId : heldItemId2;
@@ -37,7 +52,12 @@ void applyHeldItemEmission(inout int matId, inout float blockLight, inout vec3 a
     } else if (heldItemId2 >= 11000 && handX <= 0.05) {
         activeHeldId = heldItemId2;
     }
-    if (activeHeldId == 11012) {
+    return activeHeldId;
+}
+#endif
+
+void applyItemEmission(inout int matId, inout float blockLight, inout vec3 albedoLinear, vec3 texRgb, vec2 uv, int paletteId, float timeSec) {
+    if (paletteId == 11012) {
         ivec2 atlasSize = textureSize(gtexture, 0);
         ivec2 t = clamp(ivec2(floor(uv * vec2(atlasSize))), ivec2(0), atlasSize - ivec2(1));
         ivec2 cellBase = (t >> 4) << 4;
@@ -53,7 +73,7 @@ void applyHeldItemEmission(inout int matId, inout float blockLight, inout vec3 a
             lavaFlow = mix(lavaFlow, vec3(1.00, 0.78, 0.18), smoothstep(0.68, 0.96, flow));
             matId = MAT_EMISSIVE;
             blockLight = 0.25;
-            albedoLinear = mix(albedoLinear, lavaFlow, 0.85) * 0.24;
+            albedoLinear = mix(albedoLinear, lavaFlow, 0.85) * 0.55;
         } else {
             vec3 cL = texelFetch(gtexture, ivec2(max(t.x - 1, cellBase.x), t.y), 0).rgb;
             vec3 cR = texelFetch(gtexture, ivec2(min(t.x + 1, cellMax.x), t.y), 0).rgb;
@@ -69,10 +89,10 @@ void applyHeldItemEmission(inout int matId, inout float blockLight, inout vec3 a
         }
         return;
     }
-    if (activeHeldId >= 11000 && isHeldItemEmissivePixel(activeHeldId, texRgb)) {
+    if (paletteId >= 11000 && isHeldItemEmissivePixel(paletteId, texRgb)) {
         matId = MAT_EMISSIVE;
         blockLight = 1.0;
-    } else if (activeHeldId == 11009) {
+    } else if (paletteId == 11009) {
         // Subtle partial warm illumination on the iron bucket holding molten lava.
         blockLight = max(blockLight, 0.25);
     }

@@ -40,13 +40,14 @@ uniform vec3 cameraPosition;
 
 #ifdef SHADOW_RECORD_VOXELS
 #include "/lib/modules/voxel_light_grid.glsl"
-layout(r32ui) uniform coherent uimage3D pilgrimVoxelBlocks;
+layout(r32ui) uniform uimage3D pilgrimVoxelBlocks;
 
 void recordVoxel(vec3 pos, int id, bool allowSolid) {
     int origId = id;
     if (origId == 11207) return;
     if (id >= 11000) id -= 1000;
     int slot = (id == BLOCK_LAVA || id == 10123) ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
+    if (!allowSolid && uint(slot) >= 12u) return;
     ivec3 cell = ivec3(floor(voxelGridPos(pos + at_midBlock.xyz / 64.0, cameraPosition)));
     if (!voxelCellInBounds(cell)) return;
     uint bits = 0u;
@@ -63,7 +64,9 @@ void recordVoxel(vec3 pos, int id, bool allowSolid) {
         int mat = blockMaterialId(origId);
         if (mat != BLOCK_FOLIAGE_GROUND && mat != BLOCK_FOLIAGE_CANOPY
             && mat != BLOCK_WATER && mat != BLOCK_GLASS && mat != BLOCK_STAINED_GLASS
-            && mat != BLOCK_TINTED_GLASS && mat != BLOCK_ICE && mat != BLOCK_PORTAL) {
+            && mat != BLOCK_TINTED_GLASS && mat != BLOCK_ICE && mat != BLOCK_PORTAL
+            && mat != BLOCK_NON_OCCLUDER && mat != 10313 && mat != 10321
+            && mat != 10317 && mat != 10309 && mat != 10324) {
             bits |= 1u;
         }
     }
@@ -79,7 +82,7 @@ void recordVoxel(vec3 pos, int id, bool allowSolid) {
 
 #ifdef SHADOW_RECORD_LIGHT
 #include "/lib/light_grid.glsl"
-layout(r32ui) uniform coherent uimage3D pilgrimSources;
+layout(r32ui) uniform uimage3D pilgrimSources;
 
 void recordLight(vec3 pos, int id) {
     int origId = id;
@@ -93,7 +96,10 @@ void recordLight(vec3 pos, int id) {
     uvec3 sub = uvec3(fract(center) * 3.0);
     uint colorMask = (origId == 11207) ? ((1u << 7u) | (1u << 9u)) : (1u << uint(slot));
     uint bits = colorMask | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z) | (1u << 22u);
-    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+    ivec3 texel = lightSourceTexel(cell, cameraPosition);
+    if ((imageLoad(pilgrimSources, texel).r & bits) != bits) {
+        imageAtomicOr(pilgrimSources, texel, bits);
+    }
 }
 #endif
 

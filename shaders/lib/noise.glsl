@@ -29,10 +29,12 @@ float valueNoise2D(vec2 p) {
     vec2 u = f * f * (3.0 - 2.0 * f);
 
     ivec2 ip = ivec2(i);
-    float a = hash21(ip);
-    float b = hash21(ip + ivec2(1, 0));
-    float c = hash21(ip + ivec2(0, 1));
-    float d = hash21(ip + ivec2(1, 1));
+    uint base = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u;
+    const float scale = 1.0 / 16777216.0;
+    float a = float(pcgHash(base) & 0x00FFFFFFu) * scale;
+    float b = float(pcgHash(base + 374761393u) & 0x00FFFFFFu) * scale;
+    float c = float(pcgHash(base + 668265263u) & 0x00FFFFFFu) * scale;
+    float d = float(pcgHash(base + 1043026656u) & 0x00FFFFFFu) * scale;
 
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
@@ -43,14 +45,17 @@ float valueNoise3D(vec3 p) {
     vec3 f = p - i;
     vec3 u = f * f * (3.0 - 2.0 * f);
     ivec3 ip = ivec3(i);
-    float n000 = hash31(ip);
-    float n100 = hash31(ip + ivec3(1, 0, 0));
-    float n010 = hash31(ip + ivec3(0, 1, 0));
-    float n110 = hash31(ip + ivec3(1, 1, 0));
-    float n001 = hash31(ip + ivec3(0, 0, 1));
-    float n101 = hash31(ip + ivec3(1, 0, 1));
-    float n011 = hash31(ip + ivec3(0, 1, 1));
-    float n111 = hash31(ip + ivec3(1, 1, 1));
+    uint base = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u + uint(ip.z) * 2147483647u;
+    const float scale = 1.0 / 16777216.0;
+    float n000 = float(pcgHash(base) & 0x00FFFFFFu) * scale;
+    float n100 = float(pcgHash(base + 374761393u) & 0x00FFFFFFu) * scale;
+    float n010 = float(pcgHash(base + 668265263u) & 0x00FFFFFFu) * scale;
+    float n110 = float(pcgHash(base + 1043026656u) & 0x00FFFFFFu) * scale;
+    uint bz = base + 2147483647u;
+    float n001 = float(pcgHash(bz) & 0x00FFFFFFu) * scale;
+    float n101 = float(pcgHash(bz + 374761393u) & 0x00FFFFFFu) * scale;
+    float n011 = float(pcgHash(bz + 668265263u) & 0x00FFFFFFu) * scale;
+    float n111 = float(pcgHash(bz + 1043026656u) & 0x00FFFFFFu) * scale;
     float nx00 = mix(n000, n100, u.x);
     float nx10 = mix(n010, n110, u.x);
     float nx01 = mix(n001, n101, u.x);
@@ -64,14 +69,17 @@ float valueNoise3DWorld(ivec3 cellOffset, vec3 localPos) {
     vec3 f = localPos - i;
     vec3 u = f * f * (3.0 - 2.0 * f);
     ivec3 ip = cellOffset + ivec3(i);
-    float n000 = hash31(ip);
-    float n100 = hash31(ip + ivec3(1, 0, 0));
-    float n010 = hash31(ip + ivec3(0, 1, 0));
-    float n110 = hash31(ip + ivec3(1, 1, 0));
-    float n001 = hash31(ip + ivec3(0, 0, 1));
-    float n101 = hash31(ip + ivec3(1, 0, 1));
-    float n011 = hash31(ip + ivec3(0, 1, 1));
-    float n111 = hash31(ip + ivec3(1, 1, 1));
+    uint base = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u + uint(ip.z) * 2147483647u;
+    const float scale = 1.0 / 16777216.0;
+    float n000 = float(pcgHash(base) & 0x00FFFFFFu) * scale;
+    float n100 = float(pcgHash(base + 374761393u) & 0x00FFFFFFu) * scale;
+    float n010 = float(pcgHash(base + 668265263u) & 0x00FFFFFFu) * scale;
+    float n110 = float(pcgHash(base + 1043026656u) & 0x00FFFFFFu) * scale;
+    uint bz = base + 2147483647u;
+    float n001 = float(pcgHash(bz) & 0x00FFFFFFu) * scale;
+    float n101 = float(pcgHash(bz + 374761393u) & 0x00FFFFFFu) * scale;
+    float n011 = float(pcgHash(bz + 668265263u) & 0x00FFFFFFu) * scale;
+    float n111 = float(pcgHash(bz + 1043026656u) & 0x00FFFFFFu) * scale;
     float nx00 = mix(n000, n100, u.x);
     float nx10 = mix(n010, n110, u.x);
     float nx01 = mix(n001, n101, u.x);

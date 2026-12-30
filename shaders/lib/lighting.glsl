@@ -23,43 +23,68 @@ struct LightingInputs {
     float nightVision;
 #ifdef DEFERRED_LIGHTING
     vec3 gloss;
-#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+    float viewDist;
+#ifdef COLORED_HANDLIGHT
+    vec3 handTint;
+#endif
+#ifdef USE_VOXEL_BUFFER
     vec4 voxelLight;
+    float voxelFade;
 #endif
 #endif
 };
 
 #ifdef DEFERRED_LIGHTING
 #include "/lib/glints.glsl"
-#ifdef GLOWING_ORES
+#if defined(GLOWING_ORES) || defined(ACTIVE_REDSTONE)
 vec3 oreSelfEmission(vec3 albedo) {
     float peak = max(albedo.r, max(albedo.g, albedo.b));
-    vec3 chroma = albedo / max(peak, 0.04);
-    float luma = max(luminance(albedo), 0.22);
-    return mix(albedo, chroma * luma, 0.45) * 1.15;
+    if (peak < 1e-4) return vec3(0.0);
+    // Exclude dark violet dragon egg spots sharing MAT_GLINT ore-facet encoding.
+    if (albedo.r < 0.08 && albedo.g < 0.008 && albedo.b < 0.14) return vec3(0.0);
+    float p = clamp01(peak);
+    vec3 chroma = albedo / peak;
+    float sat = 1.0 - min(chroma.r, min(chroma.g, chroma.b));
+    vec3 richChroma = mix(chroma, pow(chroma, vec3(1.45)), smoothstep(0.08, 0.55, sat));
+    float darkFade = smoothstep(0.18, 0.55, p);
+    vec3 emitColor = mix(vec3(luminance(richChroma)), richChroma, mix(0.35, 1.0, darkFade));
+    float core = pow(p, 2.80) * mix(0.03, 1.0, darkFade);
+    float oreBoost = mix(1.70, 3.90, smoothstep(0.35, 0.85, sat));
+    return emitColor * (core * oreBoost);
 }
 #endif
 #endif
 
 #ifdef USE_VOXEL_LIGHT
-bool isVoxelOccluder(ivec3 cell, ivec3 targetCell, ivec3 camCell) {
-    if (cell == targetCell || !voxelCellInBounds(cell)) return false;
-    ivec3 texel = voxelToroidalTexel(camCell + cell - VOXEL_HALF_GRID);
+// Raw occupancy only. The caller checks bounds and handles the target cell.
+bool voxelSolid(ivec3 cell, ivec3 gridToWorld) {
+    ivec3 texel = voxelToroidalTexel(gridToWorld + cell);
     uint bits = texelFetch(pilgrimVoxelBlocksSampler, texel, 0).r;
     return (bits & 1u) != 0u && ((bits >> 1u) & 4095u) == 0u;
 }
 
+bool isVoxelOccluder(ivec3 cell, ivec3 targetCell, ivec3 gridToWorld) {
+    return cell != targetCell && voxelCellInBounds(cell) && voxelSolid(cell, gridToWorld);
+}
+
+bool voxelStartBlocked(vec3 startGrid, ivec3 gridToWorld) {
+    ivec3 cell = ivec3(floor(startGrid));
+    return voxelCellInBounds(cell) && voxelSolid(cell, gridToWorld);
+}
+
 // Deterministic, noise-free analytic soft shadow over the toroidal voxel grid.
 // Single 3D DDA ray: crisp at contact, smoothly widening penumbra with distance.
-float traceVoxelSoftShadow(vec3 startGrid, vec3 targetGrid, vec3 worldNormal, ivec3 targetCell, ivec3 camCell, float emitterRadius) {
+float traceVoxelSoftShadow(vec3 startGrid, bool startBlocked, vec3 targetGrid, vec3 worldNormal, ivec3 targetCell, ivec3 gridToWorld, float emitterRadius, float softWeight) {
     vec3 ray = targetGrid - startGrid;
     float rayLen = length(ray);
     if (rayLen < 0.05) return 1.0;
-    vec3 dir = ray / rayLen;
+    float invRayLen = 1.0 / rayLen;
+    vec3 dir = ray * invRayLen;
+    float radPerDist = emitterRadius * 1.4 * invRayLen;
 
     ivec3 cell = ivec3(floor(startGrid));
     if (cell == targetCell) return 1.0;
-    if (isVoxelOccluder(cell, targetCell, camCell)) {
+    if (startBlocked) {
         vec3 fStart = fract(startGrid);
         vec3 nudge = vec3(0.0);
         if (fStart.x < 0.015) nudge.x = -0.006;
@@ -69,9 +94,11 @@ float traceVoxelSoftShadow(vec3 startGrid, vec3 targetGrid, vec3 worldNormal, iv
         if (fStart.z < 0.015) nudge.z = -0.006;
         else if (fStart.z > 0.985) nudge.z = 0.006;
         startGrid += nudge;
-        cell = ivec3(floor(startGrid));
-        if (cell == targetCell) return 1.0;
-        if (isVoxelOccluder(cell, targetCell, camCell)) return 0.0;
+        ivec3 nudgedCell = ivec3(floor(startGrid));
+        if (nudgedCell == cell) return 0.0;
+        if (nudgedCell == targetCell) return 1.0;
+        if (isVoxelOccluder(nudgedCell, targetCell, gridToWorld)) return 0.0;
+        cell = nudgedCell;
     }
 
     ivec3 stepDir = ivec3(
@@ -93,76 +120,100 @@ float traceVoxelSoftShadow(vec3 startGrid, vec3 targetGrid, vec3 worldNormal, iv
     float vis = 1.0;
     float t = 0.0;
     for (int i = 0; i < 22; ++i) {
+        int stepAxis;
         if (tMax.x < tMax.y) {
             if (tMax.x < tMax.z) {
                 t = tMax.x;
                 tMax.x += invDir.x;
                 cell.x += stepDir.x;
+                stepAxis = 0;
             } else {
                 t = tMax.z;
                 tMax.z += invDir.z;
                 cell.z += stepDir.z;
+                stepAxis = 2;
             }
         } else {
             if (tMax.y < tMax.z) {
                 t = tMax.y;
                 tMax.y += invDir.y;
                 cell.y += stepDir.y;
+                stepAxis = 1;
             } else {
                 t = tMax.z;
                 tMax.z += invDir.z;
                 cell.z += stepDir.z;
+                stepAxis = 2;
             }
         }
-        if (cell == targetCell || t >= rayLen - 0.05) return vis;
-        if (!voxelCellInBounds(cell)) return vis;
+        if (cell == targetCell || t >= rayLen - 0.05) break;
+        if (!voxelCellInBounds(cell)) break;
 
-        if (isVoxelOccluder(cell, targetCell, camCell)) {
-            return 0.0;
-        }
+        if (voxelSolid(cell, gridToWorld)) return 0.0;
+        // Keep the full obstruction ray at every LOD. Only the side probes fade out.
+        if (i >= 12 || softWeight <= 0.0) continue;
 
         float tExit = min(min(tMax.x, tMax.y), min(tMax.z, rayLen));
         float tMid = 0.5 * (t + tExit);
-        float rMid = clamp(emitterRadius * 1.4 * (tMid / rayLen), 0.0, 0.38) * smoothstep(0.25, 0.75, tMid);
-        if (i < 12 && rMid > 0.01) {
+        float rMid = clamp(radPerDist * tMid, 0.0, 0.38) * smoothstep(0.25, 0.75, tMid);
+        if (rMid > 0.01) {
             vec3 pMid = startGrid + dir * tMid;
             vec3 fMid = clamp(pMid - vec3(cell), 0.0, 1.0);
             float hSurf = dot(pMid - startGrid, worldNormal);
-            bool skipNX = worldNormal.x > 0.5 && hSurf < rMid + 0.06;
-            bool skipPX = worldNormal.x < -0.5 && hSurf < rMid + 0.06;
-            bool skipNY = worldNormal.y > 0.5 && hSurf < rMid + 0.06;
-            bool skipPY = worldNormal.y < -0.5 && hSurf < rMid + 0.06;
-            bool skipNZ = worldNormal.z > 0.5 && hSurf < rMid + 0.06;
-            bool skipPZ = worldNormal.z < -0.5 && hSurf < rMid + 0.06;
-            if (!skipNX && fMid.x < rMid && isVoxelOccluder(cell + ivec3(-1, 0, 0), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, fMid.x));
-            else if (!skipPX && 1.0 - fMid.x < rMid && isVoxelOccluder(cell + ivec3(1, 0, 0), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, 1.0 - fMid.x));
-            if (!skipNY && fMid.y < rMid && isVoxelOccluder(cell + ivec3(0, -1, 0), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, fMid.y));
-            else if (!skipPY && 1.0 - fMid.y < rMid && isVoxelOccluder(cell + ivec3(0, 1, 0), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, 1.0 - fMid.y));
-            if (!skipNZ && fMid.z < rMid && isVoxelOccluder(cell + ivec3(0, 0, -1), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, fMid.z));
-            else if (!skipPZ && 1.0 - fMid.z < rMid && isVoxelOccluder(cell + ivec3(0, 0, 1), targetCell, camCell)) vis = min(vis, smoothstep(0.0, rMid, 1.0 - fMid.z));
-            if (vis <= 0.01) return 0.0;
+            // rMid <= 0.38, so at most one neighbour per axis can touch the penumbra.
+            // Skip stepAxis: the entry-side neighbour is always the already-empty previous cell.
+            vec3 side = step(vec3(0.5), fMid) * 2.0 - 1.0;
+            vec3 gap = min(fMid, 1.0 - fMid);
+            vec3 facing = side * worldNormal;
+            bool nearSurface = hSurf < rMid + 0.06;
+            if (stepAxis != 0 && gap.x < rMid && !(nearSurface && facing.x < -0.5)) {
+                float pen = smoothstep(0.0, rMid, gap.x);
+                if (pen < vis && isVoxelOccluder(cell + ivec3(side.x, 0, 0), targetCell, gridToWorld))
+                    vis = pen;
+            }
+            if (stepAxis != 1 && gap.y < rMid && !(nearSurface && facing.y < -0.5)) {
+                float pen = smoothstep(0.0, rMid, gap.y);
+                if (pen < vis && isVoxelOccluder(cell + ivec3(0, side.y, 0), targetCell, gridToWorld))
+                    vis = pen;
+            }
+            if (stepAxis != 2 && gap.z < rMid && !(nearSurface && facing.z < -0.5)) {
+                float pen = smoothstep(0.0, rMid, gap.z);
+                if (pen < vis && isVoxelOccluder(cell + ivec3(0, 0, side.z), targetCell, gridToWorld))
+                    vis = pen;
+            }
+            if (vis <= 0.01) {
+                if (softWeight >= 1.0) return 0.0;
+                vis = 0.0; // A solid blocker further along the ray can still occlude it.
+            }
         }
     }
-    return vis;
+    return mix(1.0, vis, softWeight);
 }
 
-vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, out float outUnshadowed) {
+vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, float receiverDist, out float outUnshadowed) {
     outUnshadowed = 0.0;
     ivec3 camCell = voxelCameraCell(cameraPosition);
+    ivec3 gridToWorld = camCell - VOXEL_HALF_GRID;
     vec3 camFrac = fract(cameraPosition);
     vec3 an = abs(worldNormal);
     vec3 geomNormal = (an.x >= an.y && an.x >= an.z) ? vec3(sign(worldNormal.x), 0.0, 0.0)
                     : (an.y >= an.z)                 ? vec3(0.0, sign(worldNormal.y), 0.0)
                                                      : vec3(0.0, 0.0, sign(worldNormal.z));
-    float normalBias = clamp(0.002 + 0.0004 * length(pos), 0.002, 0.015);
+#ifdef VOXEL_SHADOW_LOD
+    float softWeight = 1.0 - smoothstep(12.0, 16.0, receiverDist);
+#else
+    const float softWeight = 1.0;
+#endif
+    float normalBias = clamp(0.002 + 0.0004 * receiverDist, 0.002, 0.015);
     vec3 startFeet = pos + geomNormal * normalBias;
     vec3 startGrid = startFeet + camFrac + vec3(VOXEL_HALF_GRID);
 
-    ivec3 cluster = clamp(ivec3(floor(startGrid)) >> 2, ivec3(0), VOXEL_CLUSTER_SIZE - 1);
+    ivec3 cluster = clamp((ivec3(floor(startGrid)) + (camCell & 3)) >> 2, ivec3(0), VOXEL_CLUSTER_SIZE - 1);
     uint clusterBits = texelFetch(pilgrimVoxelClustersSampler, cluster, 0).r;
     if (clusterBits == 0xFFFFFFFFu) return vec3(0.0);
 
     vec3 accum = vec3(0.0);
+    bool startBlocked = false;
     int traced = 0;
     for (int k = 0; k < 4; ++k) {
         int idx = int((clusterBits >> uint(k * 8)) & 0xFFu);
@@ -170,58 +221,69 @@ vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, out float outUnshadowed) {
         vec4 pStr = texelFetch(pilgrimVoxelLightListSampler, ivec2(idx, 0), 0);
         float strength = pStr.w;
         float maxRange = max(15.0 * strength + 1.5, 5.0);
+        float maxRangeSq = maxRange * maxRange;
         vec3 lightFeet = pStr.xyz + 0.5 - camFrac;
         vec3 toLight = lightFeet - startFeet;
         float distSq = dot(toLight, toLight);
-        if (distSq > maxRange * maxRange) continue;
-        float dist = sqrt(max(distSq, 1e-4));
-        float edgeFade = 1.0 - smoothstep(maxRange * 0.72, maxRange, dist);
+        if (distSq >= maxRangeSq) continue;
+        float lightEdge = voxelLightFade(lightFeet);
+        if (lightEdge <= 0.001) continue;
+        float r2 = distSq / maxRangeSq;
+        float edgeFade = sq(1.0 - r2 * r2);
         float atten = edgeFade / (1.0 + 0.20 * distSq);
-        outUnshadowed += max(strength, 0.35) * atten * 2.2;
-        if (dot(geomNormal, lightFeet - pos) <= 0.0) continue;
-        float rawNdotL = dot(worldNormal, toLight / dist);
-        if (rawNdotL <= 0.0) continue;
+        outUnshadowed += max(strength, 0.35) * atten * lightEdge * 2.2;
+        // Keep all four unshadowed contributions for the ambient fallback.
+        if (traced >= 3 || dot(geomNormal, lightFeet - pos) <= 0.0) continue;
+        float dotNL = dot(worldNormal, toLight);
+        if (dotNL <= 0.0) continue;
+        float rawNdotL = dotNL * inversesqrt(max(distSq, 1e-4));
         float wrapNdotL = clamp01(rawNdotL * 0.78 + 0.22 * smoothstep(0.0, 0.18, rawNdotL));
-        float contrib = strength * atten * wrapNdotL;
-        if (contrib < 0.012 || traced >= 3) continue;
+        float contrib = strength * atten * wrapNdotL * lightEdge;
+        float minContrib = min(0.012, strength * 0.045);
+        if (contrib <= minContrib) continue;
+        contrib *= smoothstep(minContrib, minContrib * 3.0, contrib);
+        // Only fetch the common starting voxel if a light actually needs a ray.
+        if (traced == 0) startBlocked = voxelStartBlocked(startGrid, gridToWorld);
         ++traced;
         vec4 colRad = texelFetch(pilgrimVoxelLightListSampler, ivec2(idx, 1), 0);
-        ivec3 targetCell = ivec3(round(pStr.xyz)) + VOXEL_HALF_GRID;
-        vec3 endGrid = vec3(targetCell) + 0.5;
-        float vis = traceVoxelSoftShadow(startGrid, endGrid, geomNormal, targetCell, camCell, colRad.w);
+        vec3 endGrid = pStr.xyz + 0.5 + vec3(VOXEL_HALF_GRID);
+        ivec3 targetCell = ivec3(floor(endGrid));
+        float vis = traceVoxelSoftShadow(startGrid, startBlocked, endGrid, geomNormal, targetCell, gridToWorld, colRad.w, softWeight);
         accum += colRad.rgb * (contrib * vis * 1.65);
     }
     return accum;
 }
+
+vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, out float outUnshadowed) {
+    return evalVoxelDirectLight(pos, worldNormal, length(pos), outUnshadowed);
+}
 #endif
 
-vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) {
+vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, vec3 tint) {
 #ifndef DYNAMIC_HANDLIGHT
     return vec3(0.0);
 #else
     if (handLightLevel <= 0.01) {
         return vec3(0.0);
     }
+    vec3 toLight = -feetPos;
+    float dotNL = dot(worldNormal, toLight);
+    if (dotNL <= 0.0) {
+        return vec3(0.0);
+    }
     float strength = handLightLevel;
     float maxRange = max(15.0 * strength + 1.5, 5.0);
-    vec3 toLight = -feetPos;
+    float maxRangeSq = maxRange * maxRange;
     float distSq = dot(toLight, toLight);
-    if (distSq > maxRange * maxRange) {
+    if (distSq >= maxRangeSq) {
         return vec3(0.0);
     }
     float dist = sqrt(max(distSq, 1e-4));
-    float edgeFade = 1.0 - smoothstep(maxRange * 0.72, maxRange, dist);
+    float rawNdotL = dotNL / dist;
+    float r2 = distSq / maxRangeSq;
+    float edgeFade = sq(1.0 - r2 * r2);
     float atten = edgeFade / (1.0 + 0.20 * distSq);
-    float rawNdotL = dot(worldNormal, toLight / dist);
-    if (rawNdotL <= 0.0) {
-        return vec3(0.0);
-    }
     float wrapNdotL = clamp01(rawNdotL * 0.78 + 0.22 * smoothstep(0.0, 0.18, rawNdotL));
-#ifdef COLORED_HANDLIGHT
-    vec3 tint = handTint();
-#else
-    vec3 tint = vec3(1.00, 0.53, 0.21);
-#endif
     float vis = 1.0;
 #if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT)
     float vFade = voxelLightFade(feetPos);
@@ -234,31 +296,105 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) 
             return vec3(0.0);
         }
         ivec3 camCell = voxelCameraCell(cameraPosition);
+        ivec3 gridToWorld = camCell - VOXEL_HALF_GRID;
         vec3 camFrac = fract(cameraPosition);
         float normalBias = clamp(0.002 + 0.0004 * dist, 0.002, 0.015);
         vec3 startGrid = feetPos + geomNormal * normalBias + camFrac + vec3(VOXEL_HALF_GRID);
         vec3 endGrid = camFrac + vec3(VOXEL_HALF_GRID);
-        float vShadow = traceVoxelSoftShadow(startGrid, endGrid, geomNormal, VOXEL_HALF_GRID, camCell, 0.12);
-        vis = mix(1.0, vShadow, vFade);
+        bool startBlocked = voxelStartBlocked(startGrid, gridToWorld);
+        float vShadow = traceVoxelSoftShadow(startGrid, startBlocked, endGrid, geomNormal, VOXEL_HALF_GRID, gridToWorld, 0.12, 1.0);
+        vis = mix(1.0, mix(0.03, 1.0, vShadow), vFade);
     }
 #endif
     return tint * (strength * atten * wrapNdotL * vis * 1.65);
 #endif
 }
 
-vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal) {
-    // Warm block light with a smooth falloff in linear space.
-    float b0 = clamp01(blockLight);
+vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) {
+#ifdef COLORED_HANDLIGHT
+    vec3 tint = handTint();
+#else
+    vec3 tint = vec3(1.00, 0.53, 0.21);
+#endif
+    return evalDynamicHandlight(feetPos, worldNormal, handLightLevel, tint);
+}
+
+#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT)
+vec3 sampleVoxelGI(vec3 pos, vec3 worldNormal) {
+    vec3 an = abs(worldNormal);
+    int axis = (an.x >= an.y && an.x >= an.z) ? 0 : ((an.y >= an.z) ? 1 : 2);
+    vec3 geomNormal = vec3(0.0);
+    geomNormal[axis] = (worldNormal[axis] >= 0.0) ? 1.0 : -1.0;
+
+    vec3 camFrac = fract(cameraPosition);
+    ivec3 camCell = voxelCameraCell(cameraPosition);
+    vec3 sampleRel = pos + geomNormal * 0.5 + camFrac;
+
+    float fadeXZ = 1.0 - smoothstep(26.0, 31.0, max(abs(sampleRel.x), abs(sampleRel.z)));
+    float fadeY = 1.0 - smoothstep(12.0, 15.0, abs(sampleRel.y));
+    float giFade = fadeXZ * fadeY;
+    if (giFade <= 0.001) return vec3(0.0);
+
+    int t1 = (axis == 0) ? 1 : 0;
+    int t2 = (axis == 2) ? 1 : 2;
+    vec3 p = sampleRel - 0.5;
+    ivec3 base = ivec3(floor(p));
+    vec3 f = fract(p);
+    int airAxis = int(floor(sampleRel[axis]));
+
+    vec3 accum = vec3(0.0);
+    float wSum = 0.0;
+    for (int j = 0; j < 2; ++j) {
+        float w2 = (j == 0) ? (1.0 - f[t2]) : f[t2];
+        for (int i = 0; i < 2; ++i) {
+            float w1 = (i == 0) ? (1.0 - f[t1]) : f[t1];
+            ivec3 relC = base;
+            relC[axis] = airAxis;
+            relC[t1] = base[t1] + i;
+            relC[t2] = base[t2] + j;
+            ivec3 texel = (camCell + relC) & ivec3(63, 31, 63);
+            vec4 s = texelFetch(pilgrimVoxelGI0Sampler, texel, 0);
+            if (s.a > 0.5) {
+                float w = w1 * w2;
+                accum += s.rgb * w;
+                wSum += w;
+            }
+        }
+    }
+    return (wSum > 1e-4) ? (accum / wSum) * giFade : vec3(0.0);
+}
+
+vec3 evalVoxelGIBounce(vec3 voxelGI) {
+    float peak = max(voxelGI.r, max(voxelGI.g, voxelGI.b));
+    return (peak > 1e-5) ? voxelGI * (pow(peak, -0.25) * 0.13) : vec3(0.0);
+}
+
+vec3 blendVoxelBlockLight(vec3 directVoxel, float vUnshadowed, vec3 vanillaNeutral, vec3 vanillaOrGrid, float vFade, vec3 voxelGI) {
+    float vanillaPeak = max(vanillaNeutral.r, max(vanillaNeutral.g, vanillaNeutral.b));
+    float voxelPeak = max(directVoxel.r, max(directVoxel.g, directVoxel.b));
+    // Softly compress summed multi-light voxel energy toward vanilla's max-based ceiling
+    // so crossing VOXEL_LIGHT_DISTANCE keeps brightness consistent without softening shadows.
+    float targetPeak = vanillaPeak * 0.84;
+    if (voxelPeak > targetPeak && voxelPeak > 1e-4) {
+        float excess = voxelPeak - targetPeak;
+        float compressed = targetPeak + excess / (1.0 + 3.0 * excess);
+        directVoxel *= compressed / voxelPeak;
+    }
+    float unknownShare = clamp01((vanillaPeak - vUnshadowed) / max(vanillaPeak, 1e-4));
+    vec3 giBounce = max(vanillaNeutral * 0.02, evalVoxelGIBounce(voxelGI));
+    vec3 voxelColor = directVoxel + mix(giBounce, vanillaOrGrid, unknownShare);
+    return mix(vanillaOrGrid, voxelColor, vFade);
+}
+#endif
+
+vec3 evalGridBlockLight(float b0, vec3 baseWarm, vec3 pos, vec3 worldNormal, float viewDist, float vFade) {
     float b = b0;
-    vec3 baseWarm = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b0 * b0);
-    vec3 vanillaNeutral = (b0 > 0.0)
-        ? baseWarm * (b0 * b0 * (0.75 + 0.55 * b0) * 0.95)
-        : vec3(0.0);
     vec3 warmYellow = baseWarm;
 #ifdef USE_LIGHT_GRID
-    if (dot(pos, pos) < float(COLOR_VIEW_DISTANCE * COLOR_VIEW_DISTANCE)) {
-        vec4 tint = textureLod(pilgrimLightSampler, gridUV(pos), 0.0);
-        float fade = gridFade(pos);
+    if (viewDist < float(COLOR_VIEW_DISTANCE)) {
+        vec3 uv = gridUV(pos);
+        vec4 tint = textureLod(pilgrimLightSampler, uv, 0.0);
+        float fade = gridFade(viewDist);
         if (tint.a > 0.05) {
             vec3 hue = tint.rgb / tint.a;
 #ifdef DIMENSION_NETHER
@@ -280,38 +416,83 @@ vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal) {
             warmYellow = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b * b);
         }
         warmYellow += (tint.rgb - warmYellow * tint.a) * fade;
+#if defined(DIRECTIONAL_BLOCK_LIGHT) && defined(DEFERRED_LIGHTING)
+        // The scalar lightmap still sets the energy ceiling. Modulate only the
+        // fallback so a probe behind a wall cannot add light or replace a DDA hit.
+        float gridShare = fade;
+#ifdef USE_VOXEL_LIGHT
+        gridShare *= 1.0 - vFade;
+#endif
+        if (gridShare > 0.0 && tint.a > 0.05) {
+            vec4 source = textureLod(pilgrimDirectionSampler, uv, 0.0);
+            // Subtract in premultiplied space. Opposing lights can cancel, so
+            // fade back to ambient when the centroid coincides with the receiver.
+            vec3 delta = (source.rgb - uv * source.a) * (LIGHT_CELL_SIZE * float(LIGHT_GRID_SIZE.x));
+            float d2 = dot(delta, delta);
+            float facing = clamp01(dot(worldNormal, delta) * inversesqrt(max(d2, 1e-6)));
+            float confidence = smoothstep(0.05, 0.55, source.a) * smoothstep(0.0, 0.25, d2);
+            warmYellow *= 1.0 - 0.32 * gridShare * confidence * (1.0 - facing);
+        }
+#endif
     }
 #endif
-    vec3 vanillaOrGrid = (b > 0.0)
+    return (b > 0.0)
         ? warmYellow * (b * b * (0.75 + 0.55 * b) * 0.95)
         : vec3(0.0);
-#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT) && !defined(VOXEL_HALF_RES)
-    float vFade = voxelLightFade(pos);
-    if (b0 > 0.001 && vFade > 0.001) {
-        float vUnshadowed;
-        vec3 directVoxel = evalVoxelDirectLight(pos, worldNormal, vUnshadowed);
-        float vanillaPeak = max(vanillaNeutral.r, max(vanillaNeutral.g, vanillaNeutral.b));
-        float unknownShare = clamp01((vanillaPeak - vUnshadowed) / max(vanillaPeak, 1e-4));
-        vec3 voxelColor = directVoxel + mix(vanillaNeutral * 0.16, vanillaOrGrid, unknownShare);
-        return mix(vanillaOrGrid, voxelColor, vFade);
-    }
-#endif
-    return vanillaOrGrid;
 }
 
-#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
-vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal, vec4 precomputedVoxel) {
+vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal, float viewDist) {
+    // Warm block light with a smooth falloff in linear space.
     float b0 = clamp01(blockLight);
-    if (b0 <= 0.001) return vec3(0.0);
-    vec3 vanillaOrGrid = evalBlockLight(blockLight, pos, worldNormal);
+#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT)
     float vFade = voxelLightFade(pos);
-    if (vFade <= 0.001) return vanillaOrGrid;
+    if (b0 <= 0.001) {
+        return (vFade > 0.001) ? evalVoxelGIBounce(sampleVoxelGI(pos, worldNormal)) * vFade : vec3(0.0);
+    }
     vec3 baseWarm = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b0 * b0);
+#if !defined(USE_VOXEL_BUFFER)
+    if (vFade > 0.001) {
+        vec3 vanillaNeutral = baseWarm * (b0 * b0 * (0.75 + 0.55 * b0) * 0.95);
+        float vanillaPeak = max(vanillaNeutral.r, max(vanillaNeutral.g, vanillaNeutral.b));
+        float vUnshadowed;
+        vec3 directVoxel = evalVoxelDirectLight(pos, worldNormal, viewDist, vUnshadowed);
+        vec3 vanillaOrGrid = (vFade >= 1.0 && vUnshadowed >= vanillaPeak)
+            ? vec3(0.0)
+            : evalGridBlockLight(b0, baseWarm, pos, worldNormal, viewDist, vFade);
+        vec3 voxelGI = sampleVoxelGI(pos, worldNormal);
+        return blendVoxelBlockLight(directVoxel, vUnshadowed, vanillaNeutral, vanillaOrGrid, vFade, voxelGI);
+    }
+#endif
+    return evalGridBlockLight(b0, baseWarm, pos, worldNormal, viewDist, vFade);
+#else
+#ifndef DIMENSION_NETHER
+    // Only the Nether allows a lava tint to raise zero block light.
+    if (b0 == 0.0) return vec3(0.0);
+#endif
+    vec3 baseWarm = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b0 * b0);
+    return evalGridBlockLight(b0, baseWarm, pos, worldNormal, viewDist, 0.0);
+#endif
+}
+
+vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal) {
+    return evalBlockLight(blockLight, pos, worldNormal, length(pos));
+}
+
+#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_BUFFER)
+vec3 evalBlockLight(float blockLight, vec3 pos, vec3 worldNormal, float viewDist, vec4 precomputedVoxel, float vFade) {
+    float b0 = clamp01(blockLight);
+    if (b0 <= 0.001) {
+        return (vFade > 0.001) ? evalVoxelGIBounce(sampleVoxelGI(pos, worldNormal)) * vFade : vec3(0.0);
+    }
+    vec3 baseWarm = mix(vec3(1.00, 0.72, 0.42), vec3(1.05, 0.80, 0.52), b0 * b0);
+    if (vFade <= 0.001) return evalGridBlockLight(b0, baseWarm, pos, worldNormal, viewDist, 0.0);
     vec3 vanillaNeutral = baseWarm * (b0 * b0 * (0.75 + 0.55 * b0) * 0.95);
     float vanillaPeak = max(vanillaNeutral.r, max(vanillaNeutral.g, vanillaNeutral.b));
-    float unknownShare = clamp01((vanillaPeak - precomputedVoxel.a) / max(vanillaPeak, 1e-4));
-    vec3 voxelColor = precomputedVoxel.rgb + mix(vanillaNeutral * 0.16, vanillaOrGrid, unknownShare);
-    return mix(vanillaOrGrid, voxelColor, vFade);
+    vec3 vanillaOrGrid = (vFade >= 1.0 && precomputedVoxel.a >= vanillaPeak)
+        ? vec3(0.0)
+        : evalGridBlockLight(b0, baseWarm, pos, worldNormal, viewDist, vFade);
+    vec3 voxelGI = sampleVoxelGI(pos, worldNormal);
+    return blendVoxelBlockLight(precomputedVoxel.rgb, precomputedVoxel.a, vanillaNeutral, vanillaOrGrid, vFade, voxelGI);
 }
 #endif
 
@@ -396,12 +577,20 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
     }
 
     // Block light + dynamic handlight
-#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
-    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N, inData.voxelLight);
+#if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_BUFFER)
+    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N, inData.viewDist, inData.voxelLight, inData.voxelFade);
+#elif defined(DEFERRED_LIGHTING)
+    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N, inData.viewDist);
 #else
     vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N);
 #endif
+#if defined(DEFERRED_LIGHTING) && defined(COLORED_HANDLIGHT)
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint);
+#elif defined(DEFERRED_LIGHTING)
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21));
+#else
     vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel);
+#endif
     vec3 torch = isHand ? placed * 0.65 + held * 0.40 : placed + held;
     vec3 totalLight = direct + ambient + torch;
     if (isHand) {
@@ -412,9 +601,16 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
     vec3 color = inData.albedoLinear * totalLight;
 #ifdef DEFERRED_LIGHTING
     if (inData.matId == MAT_GLINT) {
-        color += reflectedGlint(inData, direct, L, placed, held);
+        if (inData.gloss.x > 0.0) {
+            color += reflectedGlint(inData, direct, L, placed, held);
+        }
 #ifdef GLOWING_ORES
         if (inData.gloss.y >= 2.0 && inData.gloss.z >= 32.0) {
+            color += oreSelfEmission(inData.albedoLinear);
+        }
+#elif defined(ACTIVE_REDSTONE)
+        if (inData.gloss.y == 3.0 && inData.gloss.z >= 32.0
+            && inData.albedoLinear.r > max(inData.albedoLinear.g, inData.albedoLinear.b) * 1.5) {
             color += oreSelfEmission(inData.albedoLinear);
         }
 #endif
@@ -439,7 +635,7 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
 #endif
 
     // Specular highlight for metallic/gem/ice surfaces or outdoor rain-wet tops
-    float openSky = smoothstep(0.945, 0.995, inData.skyLight);
+    float openSky = (atmo.rainStrength > 0.05) ? smoothstep(0.945, 0.995, inData.skyLight) : 0.0;
     float wetness = atmo.rainStrength * openSky * clamp01(N.y);
     if (isSpecular || wetness > 0.05) {
         vec3 H = safeNormalize(L + V, vec3(0.0));
@@ -510,8 +706,17 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
     }
     amb += vec3(0.35) * inData.nightVision;
 
-    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos);
+#ifdef DEFERRED_LIGHTING
+    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N, inData.viewDist);
+#ifdef COLORED_HANDLIGHT
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint);
+#else
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21));
+#endif
+#else
+    vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N);
     vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel);
+#endif
     if (!isHand) {
         placed *= isEnd ? 1.15 : 0.62;
         held *= isEnd ? 1.00 : 0.65;
@@ -524,9 +729,16 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
     vec3 color = inData.albedoLinear * totalLight;
 #ifdef DEFERRED_LIGHTING
     if (inData.matId == MAT_GLINT) {
-        color += reflectedGlint(inData, vec3(0.0), N, placed, held);
+        if (inData.gloss.x > 0.0) {
+            color += reflectedGlint(inData, vec3(0.0), N, placed, held);
+        }
 #ifdef GLOWING_ORES
         if (inData.gloss.y >= 2.0 && inData.gloss.z >= 32.0) {
+            color += oreSelfEmission(inData.albedoLinear);
+        }
+#elif defined(ACTIVE_REDSTONE)
+        if (inData.gloss.y == 3.0 && inData.gloss.z >= 32.0
+            && inData.albedoLinear.r > max(inData.albedoLinear.g, inData.albedoLinear.b) * 1.5) {
             color += oreSelfEmission(inData.albedoLinear);
         }
 #endif

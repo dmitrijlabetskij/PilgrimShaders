@@ -3,7 +3,7 @@
 #ifdef TRACE_ICE
 #extension GL_ARB_shader_image_load_store : require
 #include "/lib/volume_grid.glsl"
-layout(r32ui) uniform coherent readonly uimage3D boundaryImage;
+layout(r32ui) uniform readonly uimage3D boundaryImage;
 #endif
 in vec3 vaPosition;
 uniform mat4 modelViewMatrix;

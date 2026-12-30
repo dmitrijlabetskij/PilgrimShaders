@@ -1,3 +1,5 @@
 dist
 *.zip
 /screenshots
+*__pycache__
+docs/VISUAL_REGRESSIONS.md

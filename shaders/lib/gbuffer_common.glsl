@@ -72,7 +72,7 @@ in vec4 at_midBlock;
 #endif
 #ifdef GBUFFER_RECORD_LIGHT
 #include "/lib/light_grid.glsl"
-layout(r32ui) uniform coherent uimage3D pilgrimSources;
+layout(r32ui) uniform uimage3D pilgrimSources;
 
 void recordTerrainLight(vec3 pos, int id) {
     int origId = id;
@@ -88,18 +88,22 @@ void recordTerrainLight(vec3 pos, int id) {
     uvec3 sub = uvec3(fract(center) * 3.0);
     uint colorMask = (origId == 11207) ? ((1u << 7u) | (1u << 9u)) : (1u << uint(slot));
     uint bits = colorMask | (4096u << sub.x) | (32768u << sub.y) | (262144u << sub.z) | (1u << 22u);
-    imageAtomicOr(pilgrimSources, lightSourceTexel(cell, cameraPosition), bits);
+    ivec3 texel = lightSourceTexel(cell, cameraPosition);
+    if ((imageLoad(pilgrimSources, texel).r & bits) != bits) {
+        imageAtomicOr(pilgrimSources, texel, bits);
+    }
 }
 #endif
 #ifdef GBUFFER_RECORD_VOXELS
 #include "/lib/modules/voxel_light_grid.glsl"
-layout(r32ui) uniform coherent uimage3D pilgrimVoxelBlocks;
+layout(r32ui) uniform uimage3D pilgrimVoxelBlocks;
 
 void recordTerrainVoxel(vec3 pos, int id, bool allowSolid) {
     int origId = id;
     if (origId == 11207) return;
     if (id >= 11000) id -= 1000;
     int slot = (id == BLOCK_LAVA || id == 10123) ? 9 : id == BLOCK_PORTAL ? 6 : id == 10109 ? 4 : id - 10200;
+    if (!allowSolid && uint(slot) >= 12u) return;
     ivec3 cell = ivec3(floor(voxelGridPos(pos + at_midBlock.xyz / 64.0, cameraPosition)));
     if (!voxelCellInBounds(cell)) return;
     uint bits = 0u;
@@ -116,13 +120,15 @@ void recordTerrainVoxel(vec3 pos, int id, bool allowSolid) {
         int mat = blockMaterialId(origId);
         if (mat != BLOCK_FOLIAGE_GROUND && mat != BLOCK_FOLIAGE_CANOPY
             && mat != BLOCK_WATER && mat != BLOCK_GLASS && mat != BLOCK_STAINED_GLASS
-            && mat != BLOCK_TINTED_GLASS && mat != BLOCK_ICE && mat != BLOCK_PORTAL) {
+            && mat != BLOCK_TINTED_GLASS && mat != BLOCK_ICE && mat != BLOCK_PORTAL
+            && mat != BLOCK_NON_OCCLUDER && mat != 10313 && mat != 10321
+            && mat != 10317 && mat != 10309 && mat != 10324) {
             bits |= 1u;
         }
     }
     if (bits != 0u) {
         ivec3 texel = voxelSourceTexel(cell, cameraPosition);
-        uint writeBits = bits << 16u;
+        uint writeBits = bits | (bits << 16u);
         if ((imageLoad(pilgrimVoxelBlocks, texel).r & writeBits) != writeBits) {
             imageAtomicOr(pilgrimVoxelBlocks, texel, writeBits);
         }
@@ -162,6 +168,13 @@ void main() {
 #ifdef GBUFFER_TERRAIN
     vNoMipmaps = int(blockUsesBaseMip(mappedBlockId));
     if (blockId >= 10100 && blockId <= 10148) matId = blockId;
+  #ifdef MASKED_EMISSION
+    if (mappedBlockId == 11207) matId = 10300;
+    else if (mappedBlockId == 10211) matId = 10302;
+    else if (mappedBlockId == 11004) matId = 10306;
+    else if (mappedBlockId == 10209) matId = 10338;
+    else if (blockId >= 10300 && blockId <= 10344) matId = blockId;
+  #endif
 #endif
     bool isGroundFoliage = blockId == BLOCK_FOLIAGE_GROUND;
     if (isGroundFoliage) {
@@ -169,7 +182,11 @@ void main() {
     } else if (blockId == BLOCK_FOLIAGE_CANOPY) {
         matId = MAT_FOLIAGE;
     } else if (blockId == BLOCK_EMISSIVE) {
+#ifdef MASKED_EMISSION
+        if (matId < 10300 || matId > 10344) matId = MAT_EMISSIVE;
+#else
         matId = MAT_EMISSIVE;
+#endif
     } else if (blockId == BLOCK_LAVA) {
         matId = MAT_LAVA;
     } else if (blockId == BLOCK_SPECULAR || blockId == BLOCK_ICE) {
@@ -233,16 +250,24 @@ uniform float alphaTestRef;
 uniform float rainStrength;
 #include "/lib/rain_splashes.glsl"
 #endif
-#ifdef GBUFFER_ENTITY
-uniform vec4 entityColor;
-#endif
+#if defined(GBUFFER_HAND) || defined(GBUFFER_ENTITY)
+uniform float frameTimeCounter;
 #ifdef GBUFFER_HAND
 uniform int heldItemId;
 uniform int heldItemId2;
-uniform float frameTimeCounter;
 in float vHandX;
+#endif
 #include "/lib/noise.glsl"
 #include "/lib/modules/held_emissives.glsl"
+#endif
+#ifdef GBUFFER_ENTITY
+uniform vec4 entityColor;
+#ifdef MASKED_EMISSION
+#include "/lib/modules/mob_emission.glsl"
+#endif
+#endif
+#if defined(GBUFFER_TERRAIN) && defined(MASKED_EMISSION)
+#include "/lib/modules/masked_emission.glsl"
 #endif
 
 in vec2 vUv;
@@ -318,6 +343,10 @@ void main() {
 #ifdef GBUFFER_ENTITY
     // Hit flash (red) & creeper swell flash (white)
     albedoSrgb = mix(albedoSrgb, entityColor.rgb, entityColor.a);
+    float mobEmitStr = 0.0;
+#ifdef MASKED_EMISSION
+    mobEmitStr = mobEmission(gtexture, vUv, tex.rgb, albedoSrgb, entityColor.a);
+#endif
 #endif
 
 #ifdef GBUFFER_RAW_ALBEDO
@@ -352,7 +381,9 @@ void main() {
     blockLight = 1.0;
   #endif
   #ifdef GBUFFER_HAND
-    applyHeldItemEmission(matId, blockLight, albedoLinear, tex.rgb, vUv, vHandX, frameTimeCounter);
+    applyItemEmission(matId, blockLight, albedoLinear, tex.rgb, vUv, heldItemPalette(vHandX), frameTimeCounter);
+  #elif defined(GBUFFER_ENTITY)
+    applyItemEmission(matId, blockLight, albedoLinear, tex.rgb, vUv, droppedItemPalette(), frameTimeCounter);
   #endif
   #ifdef GBUFFER_PARTICLES
     if (blockLight > 0.85 && luminance(albedoLinear) > 0.35) {
@@ -365,7 +396,10 @@ void main() {
   #endif
 
 #if defined(GBUFFER_TERRAIN)
+    vec3 geoNormal = n;
     bool isMagmaCrack = false;
+    bool knownOreVein = false;
+    bool hasOreVein = false;
     if (matId == 10117 || matId == 10118) {
         albedoLinear = applySolidIceDepth(albedoLinear, vFeetPos, n, matId == 10118);
     } else if (matId == 10116) {
@@ -375,8 +409,8 @@ void main() {
     } else if (matId == 10123) {
         albedoLinear = applyMagmaDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, tex.rgb, frameTimeCounter, isMagmaCrack);
     } else if ((matId >= 10100 && matId <= 10109) || matId == 10122) {
-        int veinId = (matId == 10109) ? 10105 : matId;
-        albedoLinear = applyOreVeinDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, veinId, tex.rgb);
+        albedoLinear = applyOreVeinDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, matId, tex.rgb, knownOreVein);
+        hasOreVein = true;
     }
 #endif
     // Write only 8 bytes/pixel total: R11F_G11F_B10F (4B) + RGBA8 (4B)
@@ -385,23 +419,71 @@ void main() {
 #else
     outColor0 = vec4(max(albedoLinear, vec3(0.0)), 1.0);
 #endif
+#if defined(GBUFFER_ENTITY) && defined(MASKED_EMISSION)
+    if (mobEmitStr > 0.0) {
+        int mLvl = mobEmissionLevel(mobEmitStr);
+        if (mLvl >= 4) {
+            matId = MAT_EMISSIVE;
+            float peak = max(outColor0.r, max(outColor0.g, outColor0.b));
+            float t = clamp01(float(mLvl - 4) / 3.0);
+            float minPeak = mix(0.20, 0.38, t);
+            if (peak > 1e-4 && peak < minPeak) {
+                outColor0.rgb *= minPeak / peak;
+            } else {
+                outColor0.rgb *= mix(0.45, 0.78, t);
+            }
+        } else if (mLvl > 0) {
+            blockLight = max(blockLight, 0.28 + 0.14 * float(mLvl));
+        }
+    }
+#endif
 #ifdef GBUFFER_TERRAIN
-    if (matId >= 10100) {
+    if (matId >= 10300 && matId <= 10344) {
+#ifdef MASKED_EMISSION
+        int origMaskedId = matId;
+        int mLvl = maskedEmissionLevel(matId, tex.rgb, n);
+        matId = MAT_DEFAULT;
+        if (origMaskedId == 10317 && mLvl > 0) {
+            float spotTone = clamp01((tex.b - 0.10) / 0.14);
+            outColor0.rgb = mix(vec3(0.028, 0.002, 0.058), vec3(0.058, 0.005, 0.115), spotTone) * ao;
+            vec3 a = abs(n);
+            if (max(a.x, max(a.y, a.z)) > 0.9999) {
+                int axis = a.x > 0.9999 ? 0 : (a.y > 0.9999 ? 1 : 2);
+                int face = axis * 2 + int(n[axis] < 0.0);
+                vec2 pixel = floor(vUv * vec2(textureSize(gtexture, 0)));
+                float seed = floor(ign(pixel) * 32.0) + 32.0;
+                vec2 code = vec2(float(face * 32) + max(1.0, round(sqrt(0.24) * 31.0)), 2.0 * 64.0 + seed);
+                outColor1 = vec4(code / 255.0, skyLight, packBlockLightAndMat(blockLight, MAT_GLINT, ign(gl_FragCoord.xy)));
+                return;
+            }
+        } else if (mLvl >= 4) {
+            matId = MAT_EMISSIVE;
+            float peak = max(outColor0.r, max(outColor0.g, outColor0.b));
+            float t = clamp01(float(mLvl - 4) / 3.0);
+            float minPeak = mix(0.20, 0.38, t);
+            if (peak > 1e-4 && peak < minPeak) {
+                outColor0.rgb *= minPeak / peak;
+            } else {
+                outColor0.rgb *= mix(0.45, 0.78, t);
+            }
+        } else if (mLvl > 0) {
+            blockLight = max(blockLight, 0.28 + 0.14 * float(mLvl));
+        }
+#else
+        matId = MAT_DEFAULT;
+#endif
+    } else if (matId >= 10100) {
         vec2 pixel = floor(vUv * vec2(textureSize(gtexture, 0)));
         float grain = ign(pixel);
-        vec2 gloss = materialGloss(matId, tex.rgb, grain);
         bool isSolidIce = (matId == 10117 || matId == 10118);
         bool isBlueIce = (matId == 10118);
         bool ore = !isSolidIce && (matId < 10110 || matId == 10122);
-        bool oreVein = false;
-#if defined(ACTIVE_REDSTONE) || defined(GLOWING_ORES)
-        if (ore && matId != 10108) {
-            oreVein = isVein((matId == 10109) ? 10105 : matId, tex.rgb);
-        }
-#endif
-#ifdef ACTIVE_REDSTONE
-        // Only active redstone emits, and only on its red veins.
-        if (matId == 10109 && oreVein) outColor0.rgb += albedoLinear * 0.55;
+        bool oreVein = hasOreVein ? knownOreVein : (ore && isVein((matId == 10109) ? 10105 : matId, tex.rgb));
+        vec2 gloss = materialGloss(matId, tex.rgb, grain, oreVein);
+#if !defined(ACTIVE_REDSTONE) && !defined(GLOWING_ORES)
+        oreVein = false;
+#else
+        if (matId == 10108) oreVein = false;
 #endif
         int origMatId = matId;
         matId = MAT_DEFAULT;
@@ -409,24 +491,35 @@ void main() {
             matId = MAT_EMISSIVE;
             outColor0.rgb *= 0.34;
         }
+        bool glowOre = false;
 #ifdef GLOWING_ORES
-        if (oreVein && gloss.x <= 0.0) {
-            matId = MAT_EMISSIVE;
-        }
+        glowOre = oreVein;
+#elif defined(ACTIVE_REDSTONE)
+        glowOre = (origMatId == 10109 && oreVein);
 #endif
-        vec3 a = abs(n);
-        if (gloss.x > 0.0 && max(a.x, max(a.y, a.z)) > 0.9999) {
+        vec3 faceN = ore ? geoNormal : n;
+        vec3 a = abs(faceN);
+        if ((gloss.x > 0.0 || glowOre) && max(a.x, max(a.y, a.z)) > 0.9999) {
             // Reuse the two normal bytes on axis-aligned faces:
             // axis/sign + sqrt(strength) (3+5), sharpness + ore + texel seed (2+1+5).
             int axis = a.x > 0.9999 ? 0 : (a.y > 0.9999 ? 1 : 2);
-            int face = axis * 2 + int(n[axis] < 0.0);
+            int face = axis * 2 + int(faceN[axis] < 0.0);
+            float oreGrain = grain;
+            if (ore) {
+                vec3 blockCell = floor(getWorldPosMod64(vFeetPos - faceN * 0.01, cameraPosition));
+                oreGrain = ign(pixel + vec2(blockCell.x * 17.0 + blockCell.y * 31.0, blockCell.z * 23.0 + blockCell.y * 13.0));
+            }
             float seed = isSolidIce
                 ? floor(grain * 16.0) + (isBlueIce ? 16.0 : 0.0) + 32.0
-                : floor(grain * 32.0) + (ore ? 32.0 : 0.0);
-            float sharpness = isSolidIce ? 1.0 : gloss.y;
-            vec2 code = vec2(float(face * 32) + max(1.0, round(sqrt(gloss.x) * 31.0)), sharpness * 64.0 + seed);
+                : floor((ore ? oreGrain : grain) * 32.0) + (ore ? 32.0 : 0.0);
+            float sharpness = isSolidIce ? 1.0 : ((origMatId == 10109 && glowOre) ? 3.0 : (glowOre ? max(gloss.y, 2.0) : gloss.y));
+            float strengthCode = (gloss.x > 0.0) ? max(1.0, round(sqrt(gloss.x) * 31.0)) : 0.0;
+            vec2 code = vec2(float(face * 32) + strengthCode, sharpness * 64.0 + seed);
             outColor1 = vec4(code / 255.0, skyLight, packBlockLightAndMat(blockLight, MAT_GLINT, ign(gl_FragCoord.xy)));
             return;
+        }
+        if (glowOre) {
+            matId = MAT_EMISSIVE;
         }
     }
 #endif

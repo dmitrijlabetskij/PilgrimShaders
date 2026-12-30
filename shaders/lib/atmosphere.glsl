@@ -192,18 +192,20 @@ vec3 evalSkyGradient(vec3 viewDir, AtmosphereState atmo) {
     sky = mix(sky, atmo.horizonColor * 0.38, belowHorizon);
 
     // Smooth Henyey-Greenstein Mie sun halo (stronger near sunset/horizon)
-    float sunCos = max(dot(viewDir, atmo.sunDir), 0.0);
-    float sunAboveHorizon = smoothstep(-0.18, 0.12, atmo.sunDir.y);
-    float sunSep = 1.0 - sunCos;
-    float mieBroad = (sunCos / sq(1.0 + 3.5 * sunSep)) * (0.16 + 0.55 * atmo.sunsetFactor);
-    float mieTight = (sunCos / sq(1.0 + 18.0 * sunSep)) * (0.34 + 0.65 * atmo.sunsetFactor);
-    sky += atmo.mieColor * (mieBroad + mieTight) * sunAboveHorizon;
-
-    // Smooth cool moon aura
-    float moonCos = max(dot(viewDir, atmo.moonDir), 0.0);
-    float moonSep = 1.0 - moonCos;
-    float moonAura = (moonCos / sq(1.0 + 11.0 * moonSep)) * 0.068 * atmo.nightFactor * (1.0 - 0.85 * atmo.rainStrength);
-    sky += vec3(0.35, 0.52, 0.85) * moonAura;
+    float sunDot = dot(viewDir, atmo.sunDir);
+    if (sunDot > 0.0 && atmo.sunDir.y > -0.18) {
+        float sunAboveHorizon = smoothstep(-0.18, 0.12, atmo.sunDir.y);
+        float sunSep = 1.0 - sunDot;
+        float mieBroad = (sunDot / sq(1.0 + 3.5 * sunSep)) * (0.16 + 0.55 * atmo.sunsetFactor);
+        float mieTight = (sunDot / sq(1.0 + 18.0 * sunSep)) * (0.34 + 0.65 * atmo.sunsetFactor);
+        sky += atmo.mieColor * (mieBroad + mieTight) * sunAboveHorizon;
+    } else if (sunDot < 0.0 && atmo.nightFactor > 0.0) {
+        // Smooth cool moon aura (moonDir == -sunDir)
+        float moonCos = -sunDot;
+        float moonSep = 1.0 - moonCos;
+        float moonAura = (moonCos / sq(1.0 + 11.0 * moonSep)) * 0.068 * atmo.nightFactor * (1.0 - 0.85 * atmo.rainStrength);
+        sky += vec3(0.35, 0.52, 0.85) * moonAura;
+    }
 
     float nightCover = rainCover(atmo.rainStrength) * atmo.nightFactor;
     if (nightCover > 0.0) {
@@ -348,12 +350,14 @@ vec2 sampleCloudVolume(vec3 worldPos, vec2 wind, float cutoff, vec2 lightDir, fl
     vec3 billowCoefficients;
     float contour = mass;
     if (detail > 0.0) {
-        float billow = sampleValueNoise2D(rotation * p * 2.85 + vec2(5.3, 17.1)
+        vec2 rp = rotation * p;
+        float billow = sampleValueNoise2D(rp * 2.85 + vec2(5.3, 17.1)
                                          + vec2(0.90, -0.67) * h, billowFraction, billowCoefficients);
         contour += (billow - 0.5) * billowStrength;
-        if (detail > 0.05) {
-            float wisp = valueNoise2D(rotation * (p * 6.4) + vec2(29.7, 13.4) + vec2(-1.4, 1.1) * h);
-            contour += (wisp - 0.5) * (0.14 * detail * detail);
+        float wispAmp = 0.14 * detail * detail;
+        if (detail > 0.05 && contour + 0.5 * wispAmp + filterWidth > cutoff) {
+            float wisp = valueNoise2D(rp * 6.4 + vec2(29.7, 13.4) + vec2(-1.4, 1.1) * h);
+            contour += (wisp - 0.5) * wispAmp;
         }
     }
     float density = smoothstep(-filterWidth, 0.19 + filterWidth, contour - cutoff) * envelope;

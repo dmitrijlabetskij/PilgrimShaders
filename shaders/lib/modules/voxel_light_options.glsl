@@ -1,13 +1,18 @@
 #ifndef PILGRIM_VOXEL_LIGHT_OPTIONS
 #define PILGRIM_VOXEL_LIGHT_OPTIONS
 #define VOXEL_LIGHTING
+#define VOXEL_SHADOW_LOD
 //#define VOXEL_HALF_RES
+//#define VOXEL_TEMPORAL
 #ifdef VOXEL_HALF_RES
 #define USE_VOXEL_HALF_RES
 #endif
 #if defined(IRIS_FEATURE_CUSTOM_IMAGES) && defined(IRIS_FEATURE_COMPUTE_SHADERS) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 #ifdef VOXEL_LIGHTING
 #define USE_VOXEL_LIGHT
+#if defined(VOXEL_HALF_RES) || defined(VOXEL_TEMPORAL)
+#define USE_VOXEL_BUFFER
+#endif
 #endif
 #endif
 #endif

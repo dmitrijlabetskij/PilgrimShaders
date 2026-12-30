@@ -1,6 +1,10 @@
 #ifndef LIB_DEFERRED_PASS_GLSL
 #define LIB_DEFERRED_PASS_GLSL
 
+#if defined(FRAGMENT_SHADER) && defined(GL_ARB_texture_gather)
+#extension GL_ARB_texture_gather : enable
+#endif
+
 #include "/lib/settings.glsl"
 #include "/lib/math.glsl"
 #include "/lib/packing.glsl"
@@ -28,6 +32,10 @@ uniform float rainStrength;
 out vec3 vWorldRay;
 flat out vec3 vCameraOffset;
 flat out vec2 vDepthCoeff;
+flat out float vHandLightLevel;
+#ifdef COLORED_HANDLIGHT
+flat out vec3 vHandTint;
+#endif
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 flat out vec4 vAtmoZenith;
 flat out vec4 vAtmoHorizon;
@@ -67,6 +75,10 @@ void main() {
         2.0 * gbufferProjectionInverse[2][3],
         gbufferProjectionInverse[3][3] - gbufferProjectionInverse[2][3]
     );
+    vHandLightLevel = getHandLightLevel();
+#ifdef COLORED_HANDLIGHT
+    vHandTint = handTint();
+#endif
 
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     vec3 sunDir = viewDirToWorld(sunPosition, gbufferModelViewInverse);
@@ -114,7 +126,7 @@ const float entityShadowDistanceMul = ENTITY_SHADOW_RANGE;
 
 uniform sampler2D colortex0;
 uniform sampler2D colortex1;
-#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+#ifdef USE_VOXEL_BUFFER
 uniform sampler2D colortex7;
 #endif
 uniform sampler2D depthtex0;
@@ -136,6 +148,10 @@ uniform int isEyeInWater;
 in vec3 vWorldRay;
 flat in vec3 vCameraOffset;
 flat in vec2 vDepthCoeff;
+flat in float vHandLightLevel;
+#ifdef COLORED_HANDLIGHT
+flat in vec3 vHandTint;
+#endif
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
 flat in vec4 vAtmoZenith;
 flat in vec4 vAtmoHorizon;
@@ -165,53 +181,162 @@ layout(location = 0) out vec4 outColor0;
 #endif
 
 #if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
+float voxelFxaaLuma(vec3 c) {
+    float l = max(luminance(c), 0.0);
+    return sqrt(l / (1.0 + l));
+}
+
+bool voxelSamePlane(ivec2 h, ivec2 fullSize, float linearZ, vec3 worldNormal) {
+    ivec2 hp = min(h * 2, fullSize - ivec2(1));
+    float hDepth = texelFetch(depthtex0, hp, 0).r;
+    if (hDepth >= 0.999999) return false;
+    float hLinZ = 1.0 / max(vDepthCoeff.x * hDepth + vDepthCoeff.y, 1e-6);
+    if (abs(linearZ - hLinZ) > max(0.10 * linearZ, 0.08)) return false;
+    vec4 hGbuf = texelFetch(colortex1, hp, 0);
+    float hBL; int hMat;
+    unpackBlockLightAndMat(hGbuf.a, hBL, hMat);
+    vec3 hNorm;
+    if (hMat == MAT_GLINT) {
+        ivec2 code = ivec2(round(hGbuf.rg * 255.0));
+        int face = code.x >> 5;
+        hNorm = vec3(0.0);
+        hNorm[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
+    } else {
+        hNorm = octDecode(hGbuf.rg);
+    }
+    return dot(worldNormal, hNorm) > 0.85;
+}
+
 vec4 sampleVoxelHalfRes(ivec2 texel, float linearZ, vec3 worldNormal) {
     ivec2 halfSize = textureSize(colortex7, 0);
+    ivec2 halfMax = halfSize - ivec2(1);
     ivec2 fullSize = textureSize(depthtex0, 0);
-    ivec2 base = min(texel >> 1, halfSize - ivec2(1));
+    ivec2 base = min(texel >> 1, halfMax);
     int ox = texel.x & 1;
     int oy = texel.y & 1;
-    if (ox == 0 && oy == 0) {
-        return texelFetch(colortex7, base, 0);
+
+    vec4 sM = texelFetch(colortex7, base, 0);
+    vec4 baseSample = sM;
+    if (ox != 0 || oy != 0) {
+        vec4 accum = vec4(0.0);
+        float wSum = 0.0;
+        vec4 fallback = sM;
+        float bestDz = 1e20;
+        int xCount = (ox != 0) ? 2 : 1;
+        int yCount = (oy != 0) ? 2 : 1;
+        for (int dy = 0; dy < yCount; ++dy) {
+            for (int dx = 0; dx < xCount; ++dx) {
+                ivec2 h = clamp(base + ivec2(dx, dy), ivec2(0), halfMax);
+                ivec2 hp = min(h * 2, fullSize - ivec2(1));
+                float hDepth = texelFetch(depthtex0, hp, 0).r;
+                if (hDepth >= 0.999999) continue;
+                float hLinZ = 1.0 / max(vDepthCoeff.x * hDepth + vDepthCoeff.y, 1e-6);
+                vec4 hGbuf = texelFetch(colortex1, hp, 0);
+                float hBL; int hMat;
+                unpackBlockLightAndMat(hGbuf.a, hBL, hMat);
+                vec3 hNorm;
+                if (hMat == MAT_GLINT) {
+                    ivec2 code = ivec2(round(hGbuf.rg * 255.0));
+                    int face = code.x >> 5;
+                    hNorm = vec3(0.0);
+                    hNorm[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
+                } else {
+                    hNorm = octDecode(hGbuf.rg);
+                }
+                float dz = abs(linearZ - hLinZ);
+                vec4 s = texelFetch(colortex7, h, 0);
+                if (dz < bestDz) {
+                    bestDz = dz;
+                    fallback = s;
+                }
+                float w = exp(-dz / max(0.08 * linearZ, 0.06)) * pow(max(dot(worldNormal, hNorm), 0.0), 8.0);
+                accum += s * w;
+                wSum += w;
+            }
+        }
+        baseSample = (wSum > 1e-4) ? (accum / wSum) : fallback;
     }
 
-    vec4 accum = vec4(0.0);
-    float wSum = 0.0;
-    vec4 fallback = texelFetch(colortex7, base, 0);
-    float bestDz = 1e20;
-    int xCount = (ox != 0) ? 2 : 1;
-    int yCount = (oy != 0) ? 2 : 1;
-    for (int dy = 0; dy < yCount; ++dy) {
-        for (int dx = 0; dx < xCount; ++dx) {
-            ivec2 h = clamp(base + ivec2(dx, dy), ivec2(0), halfSize - ivec2(1));
-            ivec2 hp = min(h * 2, fullSize - ivec2(1));
-            float hDepth = texelFetch(depthtex0, hp, 0).r;
-            if (hDepth >= 0.999999) continue;
-            float hLinZ = 1.0 / max(vDepthCoeff.x * hDepth + vDepthCoeff.y, 1e-6);
-            vec4 hGbuf = texelFetch(colortex1, hp, 0);
-            float hBL; int hMat;
-            unpackBlockLightAndMat(hGbuf.a, hBL, hMat);
-            vec3 hNorm;
-            if (hMat == MAT_GLINT) {
-                ivec2 code = ivec2(round(hGbuf.rg * 255.0));
-                int face = code.x >> 5;
-                hNorm = vec3(0.0);
-                hNorm[face >> 1] = (face & 1) == 0 ? 1.0 : -1.0;
-            } else {
-                hNorm = octDecode(hGbuf.rg);
-            }
-            float dz = abs(linearZ - hLinZ);
-            vec4 s = texelFetch(colortex7, h, 0);
-            if (dz < bestDz) {
-                bestDz = dz;
-                fallback = s;
-            }
-            float w = exp(-dz / max(0.08 * linearZ, 0.06)) * pow(max(dot(worldNormal, hNorm), 0.0), 8.0);
-            accum += s * w;
-            wSum += w;
+    // Geometry-aware FXAA over half-res voxel lighting buffer (preserves crisp block textures).
+    float lumaM = voxelFxaaLuma(sM.rgb);
+    float lumaN = voxelFxaaLuma(texelFetch(colortex7, ivec2(base.x, min(base.y + 1, halfMax.y)), 0).rgb);
+    float lumaS = voxelFxaaLuma(texelFetch(colortex7, ivec2(base.x, max(base.y - 1, 0)), 0).rgb);
+    float lumaE = voxelFxaaLuma(texelFetch(colortex7, ivec2(min(base.x + 1, halfMax.x), base.y), 0).rgb);
+    float lumaW = voxelFxaaLuma(texelFetch(colortex7, ivec2(max(base.x - 1, 0), base.y), 0).rgb);
+
+    float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
+    float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < max(0.025, lumaMax * 0.08)) {
+        return baseSample;
+    }
+
+    float lumaNW = voxelFxaaLuma(texelFetch(colortex7, clamp(base + ivec2(-1,  1), ivec2(0), halfMax), 0).rgb);
+    float lumaNE = voxelFxaaLuma(texelFetch(colortex7, clamp(base + ivec2( 1,  1), ivec2(0), halfMax), 0).rgb);
+    float lumaSW = voxelFxaaLuma(texelFetch(colortex7, clamp(base + ivec2(-1, -1), ivec2(0), halfMax), 0).rgb);
+    float lumaSE = voxelFxaaLuma(texelFetch(colortex7, clamp(base + ivec2( 1, -1), ivec2(0), halfMax), 0).rgb);
+
+    float edgeH = abs(lumaNW + lumaNE - 2.0 * lumaN) + 2.0 * abs(lumaE + lumaW - 2.0 * lumaM) + abs(lumaSW + lumaSE - 2.0 * lumaS);
+    float edgeV = abs(lumaNW + lumaSW - 2.0 * lumaW) + 2.0 * abs(lumaN + lumaS - 2.0 * lumaM) + abs(lumaNE + lumaSE - 2.0 * lumaE);
+    bool isHorizontal = edgeH >= edgeV;
+
+    float luma1 = isHorizontal ? lumaS : lumaW;
+    float luma2 = isHorizontal ? lumaN : lumaE;
+    float grad1 = abs(luma1 - lumaM);
+    float grad2 = abs(luma2 - lumaM);
+    bool is1Steeper = grad1 >= grad2;
+    float gradScaled = 0.25 * max(grad1, grad2);
+    int stepDir = is1Steeper ? -1 : 1;
+    float lumaLocalAvg = is1Steeper ? 0.5 * (luma1 + lumaM) : 0.5 * (luma2 + lumaM);
+
+    ivec2 normalOffset = isHorizontal ? ivec2(0, stepDir) : ivec2(stepDir, 0);
+    ivec2 hTarget = clamp(base + normalOffset, ivec2(0), halfMax);
+    if (hTarget == base || !voxelSamePlane(hTarget, fullSize, linearZ, worldNormal)) {
+        return baseSample;
+    }
+
+    int subN = isHorizontal ? oy : ox;
+    if (subN == 1 && stepDir < 0) {
+        return baseSample;
+    }
+
+    vec2 invHalfSize = 1.0 / vec2(halfSize);
+    vec2 baseCenter = (vec2(base) + 0.5) * invHalfSize;
+    vec2 tangentStep = isHorizontal ? vec2(invHalfSize.x, 0.0) : vec2(0.0, invHalfSize.y);
+    vec2 edgeUV = baseCenter + 0.5 * vec2(normalOffset) * invHalfSize;
+
+    vec2 uv1 = edgeUV - tangentStep;
+    vec2 uv2 = edgeUV + tangentStep;
+    float lumaEnd1 = voxelFxaaLuma(textureLod(colortex7, uv1, 0.0).rgb) - lumaLocalAvg;
+    float lumaEnd2 = voxelFxaaLuma(textureLod(colortex7, uv2, 0.0).rgb) - lumaLocalAvg;
+    bool reached1 = abs(lumaEnd1) >= gradScaled;
+    bool reached2 = abs(lumaEnd2) >= gradScaled;
+
+    const float STEP_SIZES[5] = float[5](1.0, 1.5, 2.0, 3.0, 5.0);
+    for (int i = 1; i < 5 && !(reached1 && reached2); ++i) {
+        if (!reached1) {
+            uv1 -= tangentStep * STEP_SIZES[i];
+            lumaEnd1 = voxelFxaaLuma(textureLod(colortex7, uv1, 0.0).rgb) - lumaLocalAvg;
+            reached1 = abs(lumaEnd1) >= gradScaled;
+        }
+        if (!reached2) {
+            uv2 += tangentStep * STEP_SIZES[i];
+            lumaEnd2 = voxelFxaaLuma(textureLod(colortex7, uv2, 0.0).rgb) - lumaLocalAvg;
+            reached2 = abs(lumaEnd2) >= gradScaled;
         }
     }
-    return (wSum > 1e-4) ? (accum / wSum) : fallback;
+
+    float subT = (isHorizontal ? float(ox) : float(oy)) * 0.5;
+    float dist1 = max((isHorizontal ? (baseCenter.x - uv1.x) * float(halfSize.x) : (baseCenter.y - uv1.y) * float(halfSize.y)) + subT, 0.0);
+    float dist2 = max((isHorizontal ? (uv2.x - baseCenter.x) * float(halfSize.x) : (uv2.y - baseCenter.y) * float(halfSize.y)) - subT, 0.0);
+    bool isDir1 = dist1 < dist2;
+    bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != ((lumaM - lumaLocalAvg) < 0.0);
+    if (!goodSpan) {
+        return baseSample;
+    }
+    float edgeOffset = clamp(0.5 - min(dist1, dist2) / max(dist1 + dist2, 1e-4), 0.0, 0.5);
+    float blendW = (subN == 1) ? (2.0 * edgeOffset) : edgeOffset;
+    return mix(baseSample, texelFetch(colortex7, hTarget, 0), blendW);
 }
 #endif
 
@@ -222,30 +347,55 @@ void writeOpaqueScene(vec3 color) {
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
-    float depth = texelFetch(depthtex0, texel, 0).r;
 
     // Heal 1-pixel sub-pixel T-junction pinholes between adjacent solid blocks.
-    ivec2 maxCoord = textureSize(depthtex0, 0) - ivec2(1);
-    ivec2 tL = ivec2(max(texel.x - 1, 0), texel.y);
-    ivec2 tR = ivec2(min(texel.x + 1, maxCoord.x), texel.y);
-    ivec2 tD = ivec2(texel.x, max(texel.y - 1, 0));
-    ivec2 tU = ivec2(texel.x, min(texel.y + 1, maxCoord.y));
-    float dL = texelFetch(depthtex0, tL, 0).r;
-    float dR = texelFetch(depthtex0, tR, 0).r;
-    float dD = texelFetch(depthtex0, tD, 0).r;
-    float dU = texelFetch(depthtex0, tU, 0).r;
+    ivec2 size = textureSize(depthtex0, 0);
+    ivec2 maxCoord = size - 1;
+#ifdef GL_ARB_texture_gather
+    // Two diagonally opposite texel corners cover the entire five-tap cross.
+    // Clamp the outer row/column explicitly even if the sampler wraps.
+    vec2 invSize = 1.0 / vec2(size);
+    vec4 lo = textureGather(depthtex0, vec2(texel) * invSize);
+    vec4 hi = textureGather(depthtex0, vec2(texel + 1) * invSize);
+    float depth = lo.y;
+    float dL = texel.x > 0          ? lo.x : depth;
+    float dR = texel.x < maxCoord.x ? hi.z : depth;
+    float dD = texel.y > 0          ? lo.z : depth;
+    float dU = texel.y < maxCoord.y ? hi.x : depth;
+#else
+    float depth = texelFetch(depthtex0, texel, 0).r;
+    float dL = texelFetch(depthtex0, ivec2(max(texel.x - 1, 0), texel.y), 0).r;
+    float dR = texelFetch(depthtex0, ivec2(min(texel.x + 1, maxCoord.x), texel.y), 0).r;
+    float dD = texelFetch(depthtex0, ivec2(texel.x, max(texel.y - 1, 0)), 0).r;
+    float dU = texelFetch(depthtex0, ivec2(texel.x, min(texel.y + 1, maxCoord.y)), 0).r;
+#endif
     if (depth > min(max(dL, dR), max(dD, dU)) + 1e-5) {
-        float linC = (depth >= 0.999999) ? 1e6 : 1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6);
-        float linD = 1.0 / max(vDepthCoeff.x * dD + vDepthCoeff.y, 1e-6);
-        float linU = 1.0 / max(vDepthCoeff.x * dU + vDepthCoeff.y, 1e-6);
-        float linL = 1.0 / max(vDepthCoeff.x * dL + vDepthCoeff.y, 1e-6);
-        float linR = 1.0 / max(vDepthCoeff.x * dR + vDepthCoeff.y, 1e-6);
-        if (max(linD, linU) < 12.0 && abs(linD - linU) < 0.15 && linC > max(linD, linU) + 0.35) {
-            texel = (dD <= dU) ? tD : tU;
-            depth = min(dD, dU);
-        } else if (max(linL, linR) < 12.0 && abs(linL - linR) < 0.15 && linC > max(linL, linR) + 0.35) {
-            texel = (dL <= dR) ? tL : tR;
-            depth = min(dL, dR);
+        const float minDenom = 1.0 / 12.0;
+        if (depth > max(dD, dU) + 1e-5) {
+            float denomD = vDepthCoeff.x * dD + vDepthCoeff.y;
+            float denomU = vDepthCoeff.x * dU + vDepthCoeff.y;
+            if (min(denomD, denomU) > minDenom) {
+                float linC = (depth >= 0.999999) ? 1e6 : 1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6);
+                float linD = 1.0 / denomD;
+                float linU = 1.0 / denomU;
+                if (abs(linD - linU) < 0.15 && linC > max(linD, linU) + 0.35) {
+                    texel.y = clamp(texel.y + ((dD <= dU) ? -1 : 1), 0, maxCoord.y);
+                    depth = min(dD, dU);
+                }
+            }
+        }
+        if (depth > max(dL, dR) + 1e-5) {
+            float denomL = vDepthCoeff.x * dL + vDepthCoeff.y;
+            float denomR = vDepthCoeff.x * dR + vDepthCoeff.y;
+            if (min(denomL, denomR) > minDenom) {
+                float linC = (depth >= 0.999999) ? 1e6 : 1.0 / max(vDepthCoeff.x * depth + vDepthCoeff.y, 1e-6);
+                float linL = 1.0 / denomL;
+                float linR = 1.0 / denomR;
+                if (abs(linL - linR) < 0.15 && linC > max(linL, linR) + 0.35) {
+                    texel.x = clamp(texel.x + ((dL <= dR) ? -1 : 1), 0, maxCoord.x);
+                    depth = min(dL, dR);
+                }
+            }
         }
     }
 
@@ -328,12 +478,23 @@ void main() {
     lin.skyLight = skyLight;
     lin.blockLight = blockLight;
     lin.matId = matId;
-    lin.handLightLevel = getHandLightLevel();
+    lin.handLightLevel = vHandLightLevel;
+#ifdef COLORED_HANDLIGHT
+    lin.handTint = vHandTint;
+#endif
+    lin.viewDist = viewDist;
     lin.nightVision = nightVision;
-#if defined(USE_VOXEL_LIGHT) && defined(VOXEL_HALF_RES)
-    lin.voxelLight = (blockLight > 0.001 && voxelLightFade(feetPos) > 0.001)
+#ifdef USE_VOXEL_BUFFER
+    lin.voxelFade = voxelLightFade(feetPos);
+#ifdef VOXEL_HALF_RES
+    lin.voxelLight = (blockLight > 0.001 && lin.voxelFade > 0.001)
         ? sampleVoxelHalfRes(texel, linearZ, worldNormal)
         : vec4(0.0);
+#else
+    lin.voxelLight = (blockLight > 0.001 && lin.voxelFade > 0.001)
+        ? texelFetch(colortex7, texel, 0)
+        : vec4(0.0);
+#endif
 #endif
 
 #if defined(DIMENSION_NETHER)
@@ -412,6 +573,8 @@ void main() {
 #if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
     lit = cloudSurface(lit, viewDir, viewDist, atmo);
 #endif
+    // Micro-dither breaks 6/6/5-bit R11F_G11F_B10F mantissa rings in dark cave light falloffs
+    lit *= vec3(1.0) + ignCentered(gl_FragCoord.xy) * vec3(1.0 / 96.0, 1.0 / 96.0, 1.0 / 48.0);
     writeOpaqueScene(lit);
 }
 

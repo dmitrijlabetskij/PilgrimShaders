@@ -16,13 +16,13 @@ bool buildTangentBasis(vec3 n, vec3 feetPos, vec2 uv, out vec3 T, out vec3 B) {
     B = (dpdy * duvdx.x - dpdx * duvdy.x) * s;
     T -= n * dot(n, T);
     B -= n * dot(n, B);
-    float tLen = length(T);
-    float bLen = length(B);
-    if (tLen < 1e-12 || bLen < 1e-12) {
+    float tLenSq = dot(T, T);
+    float bLenSq = dot(B, B);
+    if (tLenSq < 1e-24 || bLenSq < 1e-24) {
         return false;
     }
-    T /= tLen;
-    B /= bLen;
+    T *= inversesqrt(tLenSq);
+    B *= inversesqrt(bLenSq);
     return true;
 }
 #endif
@@ -168,7 +168,8 @@ vec3 applyGemTextureDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, vec2 uv,
 
 // Recessed 3-step 3D parallax + bevel shading for ore veins inside rock/netherrack.
 vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
-                       vec3 vertexColor, float ao, int veinId, vec3 texRgb) {
+                       vec3 vertexColor, float ao, int veinId, vec3 texRgb, out bool isOreVein) {
+    isOreVein = isVein(veinId, texRgb);
     float distSq = dot(feetPos, feetPos);
     if (distSq >= 32.0 * 32.0 || distSq < 1e-8) {
         return surfaceAlbedo;
@@ -177,8 +178,6 @@ vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
     if (!buildTangentBasis(n, feetPos, uv, T, B)) {
         return surfaceAlbedo;
     }
-    float viewDist = sqrt(distSq);
-    float nearFade = 1.0 - smoothstep(16.0, 32.0, viewDist);
     ivec2 atlasSize = textureSize(gtexture, 0);
     vec2 texCoord = uv * vec2(atlasSize);
     ivec2 t = clamp(ivec2(floor(texCoord)), ivec2(0), atlasSize - ivec2(1));
@@ -190,11 +189,16 @@ vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
     float hU = isVein(veinId, texelFetch(gtexture, ivec2(t.x, max(t.y - 1, cellBase.y)), 0).rgb) ? 0.0 : 1.0;
     float hD = isVein(veinId, texelFetch(gtexture, ivec2(t.x, min(t.y + 1, cellMax.y)), 0).rgb) ? 0.0 : 1.0;
     vec2 grad = vec2((hR - hL) * 0.5, (hD - hU) * 0.5);
+    if (!isOreVein && grad == vec2(0.0)) {
+        return surfaceAlbedo;
+    }
+    float viewDist = sqrt(distSq);
+    float nearFade = 1.0 - smoothstep(16.0, 32.0, viewDist);
     n = safeNormalize(n - (T * grad.x + B * grad.y) * (1.20 * nearFade), n);
 
     vec3 viewDir = feetPos / viewDist;
     float bevel = dot(grad, vec2(dot(viewDir, T), dot(viewDir, B)));
-    if (!isVein(veinId, texRgb)) {
+    if (!isOreVein) {
         return surfaceAlbedo * (1.0 + clamp(bevel, -0.40, 0.35) * nearFade);
     }
 
@@ -212,11 +216,16 @@ vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
         if (isVein(veinId, sRgb)) {
             interior += srgbToLinear(sRgb * vertexColor) * ao * (0.98 - 0.12 * float(k)) * (1.0 / 3.0);
         } else {
-            interior = srgbToLinear(sRgb * vertexColor) * ao * 0.40;
-            break;
+            interior += surfaceAlbedo * (0.35 - 0.08 * float(k)) * (1.0 / 3.0);
         }
     }
+#ifdef GLOWING_ORES
+    return mix(surfaceAlbedo, interior, 0.30 * nearFade);
+#elif defined(ACTIVE_REDSTONE)
+    return mix(surfaceAlbedo, interior, ((veinId == 10109) ? 0.30 : 0.85) * nearFade);
+#else
     return mix(surfaceAlbedo, interior, 0.85 * nearFade);
+#endif
 }
 
 // 3D volumetric crust bevels + flowing world-space molten lava parallax inside magma block cracks.
@@ -290,7 +299,10 @@ vec3 applyMagmaDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv,
 #else
 vec3 applySolidIceDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, bool isBlueIce) { return surfaceAlbedo; }
 vec3 applyGemTextureDepth(vec3 surfaceAlbedo, vec3 feetPos, vec3 n, vec2 uv, vec3 vertexColor, float ao, float maxDepth, float maxClarity) { return surfaceAlbedo; }
-vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv, vec3 vertexColor, float ao, int veinId, vec3 texRgb) { return surfaceAlbedo; }
+vec3 applyOreVeinDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv, vec3 vertexColor, float ao, int veinId, vec3 texRgb, out bool isOreVein) {
+    isOreVein = isVein(veinId, texRgb);
+    return surfaceAlbedo;
+}
 vec3 applyMagmaDepth(vec3 surfaceAlbedo, vec3 feetPos, inout vec3 n, vec2 uv, vec3 vertexColor, float ao, vec3 texRgb, float timeSec, out bool isMoltenCrack) {
     isMoltenCrack = isVein(10123, texRgb);
     return surfaceAlbedo;
@@ -321,7 +333,10 @@ vec3 applyAutoNormals(vec3 n, vec3 feetPos, vec2 uv) {
 
     float dx = clamp((hR - hL) * 0.5, -0.25, 0.25);
     float dy = clamp((hD - hU) * 0.5, -0.25, 0.25);
-    float strength = 0.55 * (1.0 - smoothstep(12.0, 24.0, viewDist));
+    if (dx == 0.0 && dy == 0.0) {
+        return n;
+    }
+    float strength = (distSq <= 144.0) ? 0.55 : 0.55 * (1.0 - smoothstep(12.0, 24.0, sqrt(distSq)));
     return safeNormalize(n - (T * dx + B * dy) * strength, n);
 }
 #else

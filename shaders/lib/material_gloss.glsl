@@ -1,13 +1,13 @@
 bool isVein(int blockId, vec3 c) {
     switch (blockId) {
-        case 10100: return c.r - c.b > 0.11 && c.r - c.g > 0.025 && c.g > 0.32;
-        case 10101: return (c.r - c.g > 0.13 && c.r - c.b > 0.23) || (c.g - c.r > 0.10 && c.g - c.b > 0.035);
-        case 10102: return c.g - c.b > 0.21 && c.r - c.b > 0.31 && c.g > 0.39;
-        case 10103: return c.g - c.r > 0.13 && c.b - c.r > 0.10;
-        case 10104: return c.g - c.r > 0.14 && c.g - c.b > 0.09;
-        case 10105: return c.r - max(c.g, c.b) > 0.21 && c.r > 0.35;
-        case 10106: return c.b - max(c.r, c.g) > 0.13 && c.b > 0.32;
-        case 10107: return c.g > 0.45 && c.b > 0.38 && c.r - c.g < 0.22;
+        case 10100: return c.r - c.b > 0.08 && c.r - c.g > 0.015 && c.g > 0.24;
+        case 10101: return (c.r - c.g > 0.09 && c.r - c.b > 0.16) || (c.g - c.r > 0.06 && max(c.g, c.b) - c.r > 0.07);
+        case 10102: return c.g - c.b > 0.13 && c.r - c.b > 0.18 && c.g > 0.28;
+        case 10103: return (c.g - c.r > 0.07 && c.b - c.r > 0.06) || (c.g > 0.80 && c.b > 0.78 && c.g >= c.r);
+        case 10104: return (c.g - c.r > 0.07 && c.g - c.b > 0.04) || (c.g > 0.78 && c.g > c.r && c.g > c.b);
+        case 10105: case 10109: return c.r - max(c.g, c.b) > 0.11 && c.r > 0.24;
+        case 10106: return c.b - max(c.r, c.g) > 0.08 && c.b > 0.22;
+        case 10107: return c.g > 0.36 && c.b > 0.32 && c.r - c.g < 0.20;
         case 10108: return max(c.r, max(c.g, c.b)) < 0.22;
         case 10122: return c.r > 0.36 && c.g > 0.24 && c.r - c.b > 0.06;
         case 10123: return c.r > 0.64 && c.g > 0.24;
@@ -23,9 +23,9 @@ vec2 grainGloss(float value, float low, float high, float coverage, float grain,
 }
 
 // Strength and sharpness. Use the unshaded atlas color for the vein mask.
-vec2 materialGloss(int id, vec3 c, float grain) {
+vec2 materialGloss(int id, vec3 c, float grain, bool knownOreVein) {
     if (id == 10109) id = 10105;
-    if ((id < 10110 || id == 10122) && !isVein(id, c)) return vec2(0.0);
+    if ((id < 10110 || id == 10122) && !knownOreVein) return vec2(0.0);
     switch (id) {
 #ifdef ORE_GLINTS
         case 10100: return vec2(0.3 * GLOSS_ORE_IRON, 2.0);

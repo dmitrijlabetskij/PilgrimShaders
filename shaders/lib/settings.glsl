@@ -66,10 +66,11 @@ const int BLOCK_STAINED_GLASS   = 10010;
 const int BLOCK_TINTED_GLASS    = 10011;
 const int BLOCK_SLIME           = 10012;
 const int BLOCK_HONEY           = 10013;
+const int BLOCK_NON_OCCLUDER    = 10014;
 const int BLOCK_NO_MIPMAP_OFFSET = 1000;
 
 bool blockUsesBaseMip(int blockId) {
-    return blockId >= 11000 && blockId < 11300;
+    return blockId >= 11000 && blockId < 11400;
 }
 
 int blockMaterialId(int blockId) {

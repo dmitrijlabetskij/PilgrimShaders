@@ -56,7 +56,7 @@
 #define VOXEL_CLUSTER_WG_Y 8
 #endif
 
-const int MAX_VOXEL_LIGHTS = 128;
+const int MAX_VOXEL_LIGHTS = 254;
 const int VOXEL_GRID_XZ    = VOXEL_GRID_WG_XZ * 4;
 const int VOXEL_GRID_Y     = VOXEL_GRID_WG_Y * 4;
 const ivec3 VOXEL_GRID_SIZE    = ivec3(VOXEL_GRID_XZ, VOXEL_GRID_Y, VOXEL_GRID_XZ);
@@ -86,11 +86,17 @@ ivec3 voxelSourceTexel(ivec3 cell, vec3 camPos) {
 }
 
 float voxelLightFade(vec3 feetPos) {
-    float halfXZ = float(VOXEL_HALF_GRID.x);
-    float halfY = float(VOXEL_HALF_GRID.y);
-    float xz = max(abs(feetPos.x), abs(feetPos.z));
-    return (1.0 - smoothstep(halfXZ - 8.0, halfXZ - 2.0, xz))
-         * (1.0 - smoothstep(halfY - 6.0, halfY - 1.5, abs(feetPos.y)));
+    const float innerY = float(VOXEL_HALF_GRID.y) - 8.0;
+    const float outerY = float(VOXEL_HALF_GRID.y) - 1.5;
+    float ay = abs(feetPos.y);
+    if (ay >= outerY) return 0.0;
+    const float innerXZ = float(VOXEL_HALF_GRID.x) - 10.0;
+    const float outerXZ = float(VOXEL_HALF_GRID.x) - 2.0;
+    float xz2 = dot(feetPos.xz, feetPos.xz);
+    if (xz2 >= outerXZ * outerXZ) return 0.0;
+    float fadeY = (ay <= innerY) ? 1.0 : (1.0 - smoothstep(innerY, outerY, ay));
+    if (xz2 <= innerXZ * innerXZ) return fadeY;
+    return (1.0 - smoothstep(innerXZ, outerXZ, sqrt(xz2))) * fadeY;
 }
 
 #endif // PILGRIM_VOXEL_LIGHT_GRID_GLSL

@@ -112,18 +112,27 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
             dim_comp.write_text(expand_includes(SHADERS_DIR / dim / "deferred.csh", options, features))
             run_glslang(f"Light grid {dim} {distance}", "-l", dim_comp)
         link(SHADERS_DIR / "deferred2", options, features)
-    # Test light grid with glints disabled (USE_LIGHT_DIRECTION off)
+    # The direction image can be shared, glint-only, diffuse-only or absent.
     no_glints = {"ORE_GLINTS": "UNDEF", "SOLID_GLINTS": "UNDEF", "TERRAIN_GLINTS": "UNDEF"}
-    no_glints_comp = tmp_dir / "deferred2_noglints.comp"
-    no_glints_comp.write_text(expand_includes(SHADERS_DIR / "deferred2.csh", no_glints, features))
-    run_glslang("Light grid no-glints", "-l", no_glints_comp)
-    link(SHADERS_DIR / "deferred2", no_glints, features)
+    for options in (no_glints, {"DIRECTIONAL_BLOCK_LIGHT": "UNDEF"},
+                    {**no_glints, "DIRECTIONAL_BLOCK_LIGHT": "UNDEF"},
+                    {"LIGHT_GRID_CACHE": "DEF", "COLOR_VIEW_DISTANCE": "72"},
+                    {**no_glints, "DIRECTIONAL_BLOCK_LIGHT": "UNDEF", "LIGHT_GRID_CACHE": "DEF"}):
+        for name in ("deferred2", "world-1/deferred", "world1/deferred"):
+            comp = tmp_dir / "grid_variant.comp"
+            comp.write_text(expand_includes(SHADERS_DIR / (name + ".csh"), options, features))
+            run_glslang(f"Light grid {name} {options}", "-l", comp)
+            link(SHADERS_DIR / name, options, features)
     for voxel_opts in ({}, {"VOXEL_LIGHTING": "UNDEF"}):
-        for comp_name in ("begin1.csh", "prepare.csh", "prepare1.csh"):
+        for comp_name in ("begin1.csh", "prepare.csh", "prepare1.csh", "prepare2.csh", "prepare3.csh", "deferred.csh"):
             vcomp = tmp_dir / f"voxel_{comp_name}.comp"
             vcomp.write_text(expand_includes(SHADERS_DIR / comp_name, voxel_opts, features))
             run_glslang(f"Voxel {comp_name} {voxel_opts}", "-l", vcomp)
-    for voxel_opts in ({}, {"VOXEL_HALF_RES": "DEF"}, {"VOXEL_LIGHTING": "UNDEF"}):
+    for voxel_opts in ({}, {"VOXEL_HALF_RES": "DEF"}, {"VOXEL_TEMPORAL": "DEF"},
+                       {"VOXEL_HALF_RES": "DEF", "VOXEL_TEMPORAL": "DEF"},
+                       {"VOXEL_LIGHTING": "UNDEF"},
+                       {"VOXEL_SHADOW_LOD": "UNDEF", "DIRECTIONAL_BLOCK_LIGHT": "UNDEF"},
+                       {"VOXEL_SHADOW_LOD": "UNDEF", "VOXEL_HALF_RES": "DEF"}):
         link(SHADERS_DIR / "deferred1", voxel_opts, features)
         link(SHADERS_DIR / "deferred2", voxel_opts, features)
 
@@ -152,7 +161,8 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
             "COLORED_BLOCK_LIGHT", "COLORED_HANDLIGHT", "ORE_GLINTS", "SOLID_GLINTS",
             "TERRAIN_GLINTS", "GRAIN_GLINTS", "SATURATED_EMISSION", "ACTIVE_REDSTONE",
             "AUTO_NORMALS", "SURFACE_PARALLAX", "ROUNDED_RAIN", "FINE_SNOW", "RAIN_SPLASHES",
-            "GLASS_SHADOWS", "VOXEL_LIGHTING",
+            "GLASS_SHADOWS", "VOXEL_LIGHTING", "VOXEL_TEMPORAL", "MASKED_EMISSION",
+            "DIRECTIONAL_BLOCK_LIGHT", "LIGHT_GRID_CACHE", "VOXEL_SHADOW_LOD",
         )},
         # all_on: all optional modules enabled simultaneously
         {"GLOWING_ORES": "DEF", "SHADOW_PCSS": "1"},
@@ -301,6 +311,22 @@ def verify_packing_math() -> None:
             assert abs(((packed_int >> 3) / 31.0) ** 2 - bl) < 0.04
 
 
+def verify_light_grid_settings() -> None:
+    """Keep the per-group history including its halo in bounds at every distance."""
+    props = (SHADERS_DIR / "shaders.properties").read_text()
+    grid = (SHADERS_DIR / "lib/light_grid.glsl").read_text()
+    groups = [int(n) for n in re.findall(r"^#define PILGRIM_GRID_WORKGROUPS (\d+)", grid, re.M)]
+    sizes = [int(n) for n in re.findall(r"^#define PILGRIM_GRID_SIZE (\d+)", props, re.M)]
+    history = [int(n) for n in re.findall(r"^#define PILGRIM_HISTORY_SIZE (\d+)", props, re.M)]
+    assert groups and sizes == [4 * n for n in groups], "Light grid allocation mismatch"
+    assert history == [6 * n for n in groups], "Light grid history allocation mismatch"
+    for option in ("DIRECTIONAL_BLOCK_LIGHT", "VOXEL_SHADOW_LOD", "LIGHT_GRID_CACHE"):
+        assert any(option in row.split() for row in props.splitlines() if row.startswith("screen."))
+        for language in ("ru_RU", "en_US"):
+            text = (SHADERS_DIR / f"lang/{language}.lang").read_text()
+            assert f"option.{option}=" in text, (option, language)
+
+
 def verify_gloss_settings() -> None:
     options = (SHADERS_DIR / "lib/gloss_options.glsl").read_text()
     gloss = set(re.findall(r"^#define (GLOSS_\w+) ", options, re.M))
@@ -325,6 +351,7 @@ def verify_gloss_settings() -> None:
 
 
 def main() -> None:
+    verify_light_grid_settings()
     verify_gloss_settings()
     verify_packing_math()
     if TARGET.read_bytes() != water_table():

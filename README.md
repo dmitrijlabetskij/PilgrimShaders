@@ -62,3 +62,7 @@ make pack
 Скрипт `scripts/validate_shaders.py` компилирует и линкует все 115 файлов шейдеров Iris (+ варианты) и проверяет переносимое ядро `/lib/*` под Vulkan GLSL 450 SPIR-V, после чего собирает `dist/PilgrimShaders.zip`.
 
 Подробное описание проходов кадра, форматов буферов и стоимости операций см. в [PIPELINE.md](PIPELINE.md).
+
+## Синтетические тесты GPU
+
+`make benchmark-list` выводит доступные сценарии. `make benchmark` запускает отдельные и совместные тесты эффектов через EGL без Minecraft. Отчёты сохраняются в `dist/bench/`. [Инструкция по запуску и сравнению ревизий](docs/BENCHMARK.md).

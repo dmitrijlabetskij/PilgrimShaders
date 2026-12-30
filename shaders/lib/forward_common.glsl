@@ -150,6 +150,8 @@ uniform sampler2D shadowtex1;
 #endif
 #ifdef GBUFFER_ENTITY
 uniform vec4 entityColor;
+#include "/lib/noise.glsl"
+#include "/lib/modules/held_emissives.glsl"
 #endif
 uniform vec3 fogColor;
 uniform float frameTimeCounter;
@@ -278,6 +280,7 @@ void main() {
     lin.blockLight = vLm.x;
 #ifdef GBUFFER_ENTITY
     lin.matId = MAT_DEFAULT;
+    applyItemEmission(lin.matId, lin.blockLight, lin.albedoLinear, tex.rgb, vUv, droppedItemPalette(), frameTimeCounter);
 #elif defined(FORWARD_HAND)
     lin.matId = MAT_HAND;
 #else

@@ -40,7 +40,8 @@ ivec3 lightCameraCell(vec3 cameraWorldPos) {
 }
 
 ivec3 lightToroidalTexel(ivec3 worldCell) {
-    ivec3 t = worldCell % LIGHT_GRID_SIZE;
+    // Keep both operands of GLSL % nonnegative, including across world zero.
+    ivec3 t = sign(worldCell) * (abs(worldCell) % LIGHT_GRID_SIZE);
     return t + ivec3(lessThan(t, ivec3(0))) * LIGHT_GRID_SIZE;
 }
 

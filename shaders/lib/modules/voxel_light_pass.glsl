@@ -41,17 +41,53 @@ void main() {
     uint mask = (bits >> 1u) & 4095u;
     if (mask == 0u) return;
 
-    uint lvl = (bits >> 13u) & 3u;
     vec3 rel = vec3(cell - VOXEL_HALF_GRID);
     float distSq = dot(rel, rel);
-    if (lvl == 3u && distSq > 196.0) return;
 
     vec3 outPos = rel;
     vec3 outColor;
     float outStrength;
     float outRadius;
 
-    int mergeSize = (distSq < 100.0) ? 1 : ((distSq < 400.0) ? 2 : 4);
+    bool pureLava = (mask == (1u << 9u));
+    bool pureLavaOnly = false;
+    int mergeSize = 1;
+    float morphT = 0.0;
+
+    ivec3 base2 = worldCell & ~1;
+    vec3 gRel2 = vec3(base2 - camCell) + 1.0;
+    float groupDist2Sq = dot(gRel2, gRel2);
+    ivec3 base4 = worldCell & ~3;
+    vec3 gRel4 = vec3(base4 - camCell) + 2.0;
+    float groupDist4Sq = dot(gRel4, gRel4);
+
+    if (pureLava) {
+        if (groupDist4Sq >= 256.0) {
+            mergeSize = 4;
+            pureLavaOnly = (groupDist4Sq < 576.0);
+            morphT = 1.0;
+        } else if (groupDist2Sq >= 81.0) {
+            mergeSize = 2;
+            pureLavaOnly = true;
+            morphT = 1.0;
+        } else if (groupDist2Sq > 36.0) {
+            mergeSize = 2;
+            pureLavaOnly = true;
+            morphT = smoothstep(6.0, 9.0, sqrt(groupDist2Sq));
+        }
+    } else {
+        if (groupDist4Sq >= 576.0) {
+            mergeSize = 4;
+            morphT = 1.0;
+        } else if (groupDist2Sq >= 289.0) {
+            mergeSize = 2;
+            morphT = 1.0;
+        } else if (groupDist2Sq > 169.0) {
+            mergeSize = 2;
+            morphT = smoothstep(13.0, 17.0, sqrt(groupDist2Sq));
+        }
+    }
+
     if (mergeSize == 1) {
         decodeVoxelLight(bits, outColor, outStrength, outRadius);
     } else {
@@ -65,6 +101,7 @@ void main() {
         float maxStrength = 0.0;
         float maxRadius = 0.0;
         float nCount = 0.0;
+        int leaderOrder = 999999;
 
         for (int oz = 0; oz < mergeSize; ++oz) {
             for (int oy = 0; oy < mergeSize; ++oy) {
@@ -73,13 +110,16 @@ void main() {
                     ivec3 nCell = nWorld - camCell + VOXEL_HALF_GRID;
                     if (!voxelCellInBounds(nCell)) continue;
                     uint nBits = imageLoad(pilgrimVoxelBlocks, voxelToroidalTexel(nWorld)).r;
-                    if (((nBits >> 1u) & 4095u) == 0u) continue;
+                    uint nMask = (nBits >> 1u) & 4095u;
+                    if (nMask == 0u) continue;
+                    if (pureLavaOnly && nMask != (1u << 9u)) continue;
                     vec3 nRel = vec3(nCell - VOXEL_HALF_GRID);
-                    uint nLvl = (nBits >> 13u) & 3u;
-                    if (nLvl == 3u && dot(nRel, nRel) > 196.0) continue;
 
                     int order = (oz * mergeSize + oy) * mergeSize + ox;
-                    if (order < myOrder) return;
+                    if (morphT >= 0.999) {
+                        if (order < myOrder) return;
+                    }
+                    leaderOrder = min(leaderOrder, order);
 
                     vec3 nColor;
                     float nStrength;
@@ -94,16 +134,41 @@ void main() {
                 }
             }
         }
-        outPos = posSum / max(nCount, 1.0);
-        ivec3 centroidWorld = camCell + ivec3(round(outPos));
+        vec3 mergedPos = posSum / max(nCount, 1.0);
+        ivec3 centroidWorld = camCell + ivec3(floor(mergedPos + 0.5));
         uint cBits = imageLoad(pilgrimVoxelBlocks, voxelToroidalTexel(centroidWorld)).r;
         if ((cBits & 1u) != 0u && ((cBits >> 1u) & 4095u) == 0u) {
-            outPos = rel;
+            mergedPos = rel;
         }
-        outColor = colorSum / max(weightSum, 1e-4);
-        outStrength = maxStrength;
-        outRadius = max(maxRadius, mergeSize == 2 ? 0.24 : 0.32);
+        vec3 mergedColor = colorSum / max(weightSum, 1e-4);
+        float mergedStrength = maxStrength;
+        float mergedRadius = max(maxRadius, mergeSize == 2 ? 0.24 : 0.32);
+
+        if (morphT >= 0.999) {
+            outPos = mergedPos;
+            outColor = mergedColor;
+            outStrength = mergedStrength;
+            outRadius = mergedRadius;
+        } else {
+            vec3 selfColor;
+            float selfStrength;
+            float selfRadius;
+            decodeVoxelLight(bits, selfColor, selfStrength, selfRadius);
+            outPos = mix(rel, mergedPos, morphT);
+            if (myOrder == leaderOrder) {
+                outColor = mix(selfColor, mergedColor, morphT);
+                outStrength = mix(selfStrength, mergedStrength, morphT);
+                outRadius = mix(selfRadius, mergedRadius, morphT);
+            } else {
+                outColor = selfColor;
+                outStrength = selfStrength * (1.0 - morphT);
+                outRadius = selfRadius;
+                if (outStrength <= 0.01) return;
+            }
+        }
     }
+
+    if (voxelLightFade(outPos + 0.5 - fract(cameraPosition)) <= 0.001) return;
 
     uint idx = imageAtomicAdd(pilgrimVoxelLightCount, ivec2(0, 0), 1u);
     if (idx >= uint(MAX_VOXEL_LIGHTS)) return;

@@ -9,6 +9,10 @@ layout(r32ui) uniform writeonly uimage3D pilgrimVoxelClusters;
 
 uniform vec3 cameraPosition;
 
+shared vec4 sLightPosRangeSq[MAX_VOXEL_LIGHTS];
+shared vec2 sLightStrTie[MAX_VOXEL_LIGHTS];
+shared uint sWgMask[8];
+
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     int lightCount = min(int(imageLoad(pilgrimVoxelLightCount, ivec2(0, 0)).r), MAX_VOXEL_LIGHTS);
@@ -17,32 +21,65 @@ void main() {
         return;
     }
 
+    if (gl_LocalInvocationIndex < 8u) {
+        sWgMask[gl_LocalInvocationIndex] = 0u;
+    }
+    barrier();
+
     ivec3 camCell = voxelCameraCell(cameraPosition);
-    vec3 bMin = vec3(c * 4 - VOXEL_HALF_GRID);
+    vec3 clusterOffset = vec3((camCell & ~3) - camCell);
+    vec3 wgMin = vec3(ivec3(gl_WorkGroupID) * ivec3(16, 8, 16) - VOXEL_HALF_GRID) + clusterOffset;
+    vec3 wgMax = wgMin + vec3(16.0, 8.0, 16.0);
+
+    for (int i = int(gl_LocalInvocationIndex); i < lightCount; i += 32) {
+        vec4 pStr = imageLoad(pilgrimVoxelLightList, ivec2(i, 0));
+        float strength = pStr.w;
+        float maxRange = max(15.0 * strength + 1.5, 5.0);
+        float maxRangeSq = maxRange * maxRange;
+        vec3 lightPos = pStr.xyz + 0.5;
+        vec3 dWg = lightPos - clamp(lightPos, wgMin, wgMax);
+        if (dot(dWg, dWg) <= maxRangeSq) {
+            float tie = fract(dot(pStr.xyz + vec3(camCell), vec3(0.13, 0.29, 0.47))) * 1e-4;
+            sLightPosRangeSq[i] = vec4(lightPos, maxRangeSq);
+            sLightStrTie[i] = vec2(max(strength, 0.25), tie);
+            atomicOr(sWgMask[i >> 5], 1u << uint(i & 31));
+        }
+    }
+    barrier();
+
+    if ((sWgMask[0] | sWgMask[1] | sWgMask[2] | sWgMask[3]
+       | sWgMask[4] | sWgMask[5] | sWgMask[6] | sWgMask[7]) == 0u) {
+        imageStore(pilgrimVoxelClusters, c, uvec4(0xFFFFFFFFu));
+        return;
+    }
+
+    vec3 bMin = vec3(c * 4 - VOXEL_HALF_GRID) + clusterOffset;
     vec3 bMax = bMin + 4.0;
-    vec3 cCenter = bMin + 2.0;
 
     int i0 = 255, i1 = 255, i2 = 255, i3 = 255;
     float w0 = 0.0, w1 = 0.0, w2 = 0.0, w3 = 0.0;
 
-    for (int i = 0; i < lightCount; ++i) {
-        vec4 pStr = imageLoad(pilgrimVoxelLightList, ivec2(i, 0));
-        float strength = pStr.w;
-        float maxRange = max(15.0 * strength + 1.5, 5.0);
-        vec3 lightPos = pStr.xyz + 0.5;
-        vec3 dBox = lightPos - clamp(lightPos, bMin, bMax);
-        if (dot(dBox, dBox) > maxRange * maxRange) continue;
-        vec3 dCenter = lightPos - cCenter;
-        float tie = fract(dot(pStr.xyz + vec3(camCell), vec3(0.13, 0.29, 0.47))) * 1e-4;
-        float weight = strength / (1.0 + 0.20 * dot(dCenter, dCenter)) + tie;
-        if (weight > w0) {
-            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w0; i1 = i0; w0 = weight; i0 = i;
-        } else if (weight > w1) {
-            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = weight; i1 = i;
-        } else if (weight > w2) {
-            w3 = w2; i3 = i2; w2 = weight; i2 = i;
-        } else if (weight > w3) {
-            w3 = weight; i3 = i;
+    for (int w = 0; w < 8; ++w) {
+        uint m = sWgMask[w];
+        while (m != 0u) {
+            int bit = findLSB(m);
+            m &= m - 1u;
+            int i = (w << 5) | bit;
+            vec4 posRangeSq = sLightPosRangeSq[i];
+            vec3 dBox = posRangeSq.xyz - clamp(posRangeSq.xyz, bMin, bMax);
+            float boxDistSq = dot(dBox, dBox);
+            if (boxDistSq > posRangeSq.w) continue;
+            vec2 strTie = sLightStrTie[i];
+            float weight = strTie.x / (1.0 + 0.35 * boxDistSq) + strTie.y;
+            if (weight > w0) {
+                w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w0; i1 = i0; w0 = weight; i0 = i;
+            } else if (weight > w1) {
+                w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = weight; i1 = i;
+            } else if (weight > w2) {
+                w3 = w2; i3 = i2; w2 = weight; i2 = i;
+            } else if (weight > w3) {
+                w3 = weight; i3 = i;
+            }
         }
     }
 
