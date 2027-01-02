@@ -690,7 +690,6 @@ vec3 applyOverworldFog(
     }
 
     float distRatio = viewDist / max(farPlane, 32.0);
-    if (airFogExposure.x == 0.0 && distRatio <= 0.74) return color;
     float fogStart = mix(28.0, 10.0, atmo.rainStrength);
     float fogDist = max(viewDist - fogStart, 0.0);
     float distCoeff = (0.0010 + 0.0009 * atmo.nightFactor + 0.0007 * atmo.sunsetFactor + 0.0036 * atmo.rainStrength) * density;
@@ -708,8 +707,8 @@ vec3 applyOverworldFog(
     float caveMask = smoothstep(0.0, 0.12, airFogExposure.x);
     float airScatter = max(
         airFogExposure.x,
-        mix(smoothstep(36.0, 110.0, viewDist) * 0.45,
-            smoothstep(10.0, 44.0, viewDist) * 0.90,
+        mix(smoothstep(24.0, 72.0, viewDist),
+            smoothstep(10.0, 44.0, viewDist),
             caveMask) * airFogExposure.y
     );
     fogAmount *= airScatter * mix(0.35, 1.0, airFogExposure.y);

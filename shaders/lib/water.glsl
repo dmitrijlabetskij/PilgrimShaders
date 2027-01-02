@@ -73,12 +73,14 @@ vec4 shadeOverworldWater(
     float nightVision,
     AtmosphereState atmo,
     float timeSec,
-    CelestialProjection celestialProjection
+    CelestialProjection celestialProjection,
+    out vec3 outWaterNormal
 ) {
     vec3 N = calcWaterNormal(worldPosMod64, baseNormal, viewDist, timeSec, atmo.rainStrength);
     if (eyeInWater) {
         N = -N;
     }
+    outWaterNormal = N;
 
     vec3 V = -viewDir;
     float NdotV = max(dot(N, V), 0.03);
@@ -97,7 +99,9 @@ vec4 shadeOverworldWater(
 
     vec3 directWater  = atmo.directLightColor * ((0.18 + 0.82 * NdotL) * shadow);
     vec3 ambientWater = mix(atmo.ambientGroundColor, atmo.ambientSkyColor, 0.72) * (skyVis * 1.35);
-    vec3 torchWater   = evalBlockLight(blockLight, feetPos) + evalDynamicHandlight(feetPos, N, handLightLevel);
+    vec3 placedWater  = evalBlockLight(blockLight, feetPos);
+    vec3 heldWater    = evalDynamicHandlight(feetPos, N, handLightLevel);
+    vec3 torchWater   = placedWater + heldWater;
     if (nightVision > 0.01) {
         ambientWater += vec3(0.31, 0.415, 0.50) * nightVision;
     }
@@ -117,25 +121,27 @@ vec4 shadeOverworldWater(
         waterFill = luminance(waterFill) * mediumTint;
     }
 
-    // Physical Fresnel sky/cloud/sun/moon reflection (only on water open to the sky)
+    // Physical Fresnel sky/cloud/sun/moon reflection (plus subtle cave wet reflection indoors)
     float openSkyWater = smoothstep(0.935, 0.995, skyLight);
-    vec3 reflColor;
-    if (skyVis == 0.0 || (!eyeInWater && openSkyWater <= 0.001)) {
-        reflColor = vec3(0.0);
-    } else if (eyeInWater) {
-        reflColor = (atmo.ambientSkyColor * skyVis + atmo.directLightColor * (0.20 * shadow)) * vec3(0.16, 0.38, 0.52);
-    } else {
+    vec3 skyReflColor = vec3(0.0);
+    if (eyeInWater) {
+        if (skyVis > 0.0) {
+            skyReflColor = (atmo.ambientSkyColor * skyVis + atmo.directLightColor * (0.20 * shadow)) * vec3(0.16, 0.38, 0.52);
+        }
+    } else if (skyVis > 0.0 && openSkyWater > 0.001) {
         vec3 reflDir = reflect(viewDir, N);
         if (reflDir.y < 0.0) {
             reflDir.y = -reflDir.y * 0.35 + 0.01;
             reflDir = normalize(reflDir);
         }
         celestialProjection.forward = reflect(celestialProjection.forward, N);
-        reflColor = evalWaterReflectionSky(reflDir, cameraPos + feetPos, atmo, timeSec, celestialProjection) * skyVis;
+        skyReflColor = evalWaterReflectionSky(reflDir, cameraPos + feetPos, atmo, timeSec, celestialProjection) * skyVis;
         // Soften the blue sky cast while keeping cloud and sun highlights.
         vec3 reflectionTint = mix(vec3(1.0), mediumTint, 0.40);
-        reflColor = mix(reflColor, luminance(reflColor) * reflectionTint, 0.72);
+        skyReflColor = mix(skyReflColor, luminance(skyReflColor) * reflectionTint, 0.72);
     }
+    vec3 caveRefl = (placedWater * 0.55 + heldWater * 0.45 + ambientWater * 0.85) * vec3(0.72, 0.84, 0.94);
+    vec3 reflColor = eyeInWater ? skyReflColor : mix(caveRefl, skyReflColor, openSkyWater);
 
     float detail = GLOSS_WATER * weatherSunDetail(atmo.rainStrength);
     vec3 sunSparkle = vec3(0.0);
@@ -157,11 +163,61 @@ vec4 shadeOverworldWater(
         sunSparkle = atmo.directLightColor * ((h64 * 0.12 + h512 * 3.0) * specStrength * detail);
     }
 
+    vec3 localSparkle = vec3(0.0);
+    if (GLOSS_WATER > 0.0) {
+        float vDot = clamp01(dot(N, V));
+        float v2 = vDot * vDot;
+        float v4 = v2 * v2;
+        float v8 = v4 * v4;
+        float v16 = v8 * v8;
+        float v128 = v16 * v16;
+        v128 = v128 * v128;
+        v128 = v128 * v128;
+        localSparkle += heldWater * ((v16 * 0.22 + v128 * 1.15) * GLOSS_WATER);
+
+        vec3 pHalf = safeNormalize(V + vec3(0.0, 0.45, 0.0), N);
+        float pDot = clamp01(dot(N, pHalf));
+        float p2 = pDot * pDot;
+        float p4 = p2 * p2;
+        float p8 = p4 * p4;
+        float p16 = p8 * p8;
+        float p64 = p16 * p16;
+        p64 = p64 * p64;
+        localSparkle += placedWater * ((p16 * 0.14 + p64 * 0.65) * GLOSS_WATER);
+    }
+
     // Energy-conserving OpenGL SRC_ALPHA / ONE_MINUS_SRC_ALPHA blend compensation
-    float reflFresnel = eyeInWater ? fresnel : (fresnel * openSkyWater);
+    float reflFresnel = eyeInWater ? fresnel : mix(fresnel * 0.55, fresnel, openSkyWater);
     float effectiveAlpha = clamp(1.0 - (1.0 - depthAlpha) * (1.0 - reflFresnel), 0.05, 0.98);
-    vec3 outRgb = ((1.0 - reflFresnel) * depthAlpha * waterFill + reflFresnel * reflColor + sunSparkle) / effectiveAlpha;
+    vec3 outRgb = ((1.0 - reflFresnel) * depthAlpha * waterFill + reflFresnel * reflColor + sunSparkle + localSparkle) / effectiveAlpha;
     return vec4(max(outRgb, vec3(0.0)), effectiveAlpha);
+}
+
+vec4 shadeOverworldWater(
+    vec3 baseWaterLinear,
+    vec3 worldPosMod64,
+    vec3 baseNormal,
+    vec3 feetPos,
+    vec3 viewDir,
+    float viewDist,
+    vec3 cameraPos,
+    float skyLight,
+    float blockLight,
+    float shadowFactor,
+    float waterPathDist,
+    bool eyeInWater,
+    float handLightLevel,
+    float nightVision,
+    AtmosphereState atmo,
+    float timeSec,
+    CelestialProjection celestialProjection
+) {
+    vec3 unusedNormal;
+    return shadeOverworldWater(
+        baseWaterLinear, worldPosMod64, baseNormal, feetPos, viewDir, viewDist,
+        cameraPos, skyLight, blockLight, shadowFactor, waterPathDist, eyeInWater,
+        handLightLevel, nightVision, atmo, timeSec, celestialProjection, unusedNormal
+    );
 }
 
 #endif // LIB_WATER_GLSL

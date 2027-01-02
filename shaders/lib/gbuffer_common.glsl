@@ -51,6 +51,11 @@ uniform float rainStrength;
 in vec4 mc_Entity;
 in vec2 mc_midTexCoord;
 #endif
+#if defined(GBUFFER_TERRAIN) && (defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM))
+in vec4 at_tangent;
+out vec4 vTangent;
+flat out vec4 vTexCoordAM;
+#endif
 
 out vec2 vUv;
 out vec2 vLm;
@@ -153,6 +158,21 @@ void main() {
     int matId = MAT_DEFAULT;
 #ifdef GBUFFER_TERRAIN
     vNoMipmaps = 0;
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM)
+    vec3 rawT = at_tangent.xyz;
+    rawT -= worldNormal * dot(worldNormal, rawT);
+    float tLenSq = dot(rawT, rawT);
+    vec3 tangent = (tLenSq > 1e-8) ? (rawT * inversesqrt(tLenSq)) : vec3(1.0, 0.0, 0.0);
+    float tSign = (at_tangent.w < 0.0) ? -1.0 : 1.0;
+    vTangent = vec4(tangent, tSign);
+#ifdef USE_MC_ENTITY
+    vec2 midUv = (textureMatrix * vec4(mc_midTexCoord, 0.0, 1.0)).xy;
+    vec2 tileHalf = abs(vUv - midUv);
+    vTexCoordAM = vec4(midUv - tileHalf, tileHalf * 2.0);
+#else
+    vTexCoordAM = vec4(0.0);
+#endif
+#endif
 #endif
 
 #ifdef GBUFFER_HAND
@@ -280,6 +300,21 @@ uniform vec3 cameraPosition;
 uniform float frameTimeCounter;
 in vec3 vFeetPos;
 flat in int vNoMipmaps;
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM) || defined(USE_LABPBR_SPECULAR)
+#include "/lib/modules/labpbr.glsl"
+#endif
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM)
+uniform sampler2D normals;
+in vec4 vTangent;
+flat in vec4 vTexCoordAM;
+#ifdef USE_POM_SELF_SHADOW
+uniform vec3 shadowLightPosition;
+uniform mat4 gbufferModelViewInverse;
+#endif
+#endif
+#ifdef USE_LABPBR_SPECULAR
+uniform sampler2D specular;
+#endif
 #include "/lib/noise.glsl"
 #include "/lib/material_gloss.glsl"
 #include "/lib/modules/surface_depth.glsl"
@@ -298,6 +333,10 @@ layout(location = 1) out vec4 outColor1;
 #endif
 
 void main() {
+#if defined(GBUFFER_TERRAIN) && (defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM))
+    vec2 labDuvDx = dFdx(vUv);
+    vec2 labDuvDy = dFdy(vUv);
+#endif
 #ifdef NO_TEXTURE
     vec4 tex = vec4(1.0);
 #elif defined(GBUFFER_TERRAIN) && !defined(NO_ALPHA_TEST)
@@ -400,7 +439,94 @@ void main() {
     bool isMagmaCrack = false;
     bool knownOreVein = false;
     bool hasOreVein = false;
-    if (matId == 10117 || matId == 10118) {
+    bool usedLabPBRNormal = false;
+    bool usedLabPBRPom = false;
+    float pomShadow = 1.0;
+    vec2 labUv = vUv;
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM)
+    if (matId != MAT_FOLIAGE && matId != MAT_GROUND_FOLIAGE && matId != MAT_LAVA && vNoMipmaps == 0) {
+        vec3 T = safeNormalize(vTangent.xyz - n * dot(n, vTangent.xyz), vec3(1.0, 0.0, 0.0));
+        vec3 B = cross(n, T) * vTangent.w;
+        mat3 tbn = mat3(T, B, n);
+        float hitHeight = 1.0;
+#ifdef USE_LABPBR_POM
+        float vDist = length(vFeetPos);
+        vec3 viewDirTS = (vDist > 1e-4) ? (transpose(tbn) * (-vFeetPos / vDist)) : vec3(0.0, 0.0, 1.0);
+        vec3 wallN = n;
+        bool hitWall = false;
+        if (evalLabPBRPom(normals, vUv, vTexCoordAM, labDuvDx, labDuvDy, viewDirTS, vDist, tbn, labUv, hitHeight, wallN, hitWall)) {
+            usedLabPBRPom = true;
+            tex = textureGrad(gtexture, labUv, labDuvDx, labDuvDy);
+            albedoSrgb = tex.rgb * vColor.rgb;
+#ifdef GBUFFER_RAW_ALBEDO
+            albedoLinear = albedoSrgb;
+#else
+            albedoLinear = srgbToLinear(albedoSrgb);
+#endif
+            albedoLinear *= ao;
+            vec4 nTex = textureGrad(normals, labUv, labDuvDx, labDuvDy);
+            if (hitWall) {
+                n = safeNormalize(wallN, n);
+                usedLabPBRNormal = true;
+            } else if (hasValidLabPBRNormal(nTex)) {
+                n = decodeLabPBRNormal(nTex.rg, tbn);
+                usedLabPBRNormal = true;
+            }
+            if (nTex.b > 0.0) {
+                albedoLinear *= mix(1.0, clamp01(nTex.b), 0.85);
+            }
+#ifdef USE_POM_SELF_SHADOW
+            if (skyLight > 0.20) {
+                vec3 sunWorld = safeNormalize(mat3(gbufferModelViewInverse) * shadowLightPosition, vec3(0.0, 1.0, 0.0));
+                vec3 lightDirTS = transpose(tbn) * sunWorld;
+                pomShadow = evalLabPBRSelfShadow(normals, labUv, hitHeight, vTexCoordAM, labDuvDx, labDuvDy, lightDirTS);
+            }
+#endif
+        }
+#endif
+#ifdef USE_LABPBR_NORMALS
+        if (!usedLabPBRPom) {
+            vec4 nTex = textureGrad(normals, labUv, labDuvDx, labDuvDy);
+            if (hasValidLabPBRNormal(nTex)) {
+                n = decodeLabPBRNormal(nTex.rg, tbn);
+                usedLabPBRNormal = true;
+                if (nTex.b > 0.0) {
+                    albedoLinear *= mix(1.0, clamp01(nTex.b), 0.85);
+                }
+            }
+        }
+#endif
+    }
+#endif
+#ifdef USE_LABPBR_SPECULAR
+    ivec2 specSize = textureSize(specular, 0);
+    ivec2 specPx = clamp(ivec2(floor(labUv * vec2(specSize))), ivec2(0), specSize - ivec2(1));
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM)
+    if (vTexCoordAM.z > 1e-4 && vTexCoordAM.w > 1e-4) {
+        ivec2 tileMin = ivec2(floor(vTexCoordAM.xy * vec2(specSize) + 0.001));
+        ivec2 tileMax = max(tileMin, ivec2(floor((vTexCoordAM.xy + vTexCoordAM.zw) * vec2(specSize) - 0.001)));
+        specPx = clamp(specPx, tileMin, min(tileMax, specSize - ivec2(1)));
+    }
+#endif
+    LabPBRSpecular labSpec = decodeLabPBRSpecular(texelFetch(specular, specPx, 0));
+#endif
+#if defined(USE_LABPBR_NORMALS) || defined(USE_LABPBR_POM)
+    bool skipProcDepth = usedLabPBRPom || usedLabPBRNormal;
+    if (!skipProcDepth && matId >= 10100 && matId <= 10123 && vTexCoordAM.z > 1e-4 && vTexCoordAM.w > 1e-4) {
+        vec4 tileAvgN = textureLod(normals, vTexCoordAM.xy + vTexCoordAM.zw * 0.5, 4.0);
+        skipProcDepth = hasValidLabPBRNormal(tileAvgN);
+    }
+#else
+    const bool skipProcDepth = false;
+#endif
+    if (skipProcDepth) {
+        if ((matId >= 10100 && matId <= 10109) || matId == 10122) {
+            knownOreVein = isVein(matId, tex.rgb);
+            hasOreVein = true;
+        } else if (matId == 10123) {
+            isMagmaCrack = isVein(10123, tex.rgb);
+        }
+    } else if (matId == 10117 || matId == 10118) {
         albedoLinear = applySolidIceDepth(albedoLinear, vFeetPos, n, matId == 10118);
     } else if (matId == 10116) {
         albedoLinear = applyGemTextureDepth(albedoLinear, vFeetPos, n, vUv, vColor.rgb, ao, 1.0, 0.54);
@@ -460,11 +586,14 @@ void main() {
             matId = MAT_EMISSIVE;
             float peak = max(outColor0.r, max(outColor0.g, outColor0.b));
             float t = clamp01(float(mLvl - 4) / 3.0);
-            float minPeak = mix(0.20, 0.38, t);
-            if (peak > 1e-4 && peak < minPeak) {
-                outColor0.rgb *= minPeak / peak;
-            } else {
-                outColor0.rgb *= mix(0.45, 0.78, t);
+            if (peak > 1e-4) {
+                vec3 chroma = outColor0.rgb / peak;
+                float sat = 1.0 - min(chroma.r, min(chroma.g, chroma.b));
+                vec3 richChroma = mix(chroma, pow(chroma, vec3(1.35)), smoothstep(0.08, 0.55, sat));
+                float p = clamp01(peak);
+                float darkFade = smoothstep(0.10, 0.45, p);
+                float boost = mix(0.75, 1.45, t) * mix(0.35, 1.25, darkFade);
+                outColor0.rgb = richChroma * (p * boost);
             }
         } else if (mLvl > 0) {
             blockLight = max(blockLight, 0.28 + 0.14 * float(mLvl));
@@ -473,12 +602,17 @@ void main() {
         matId = MAT_DEFAULT;
 #endif
     } else if (matId >= 10100) {
-        vec2 pixel = floor(vUv * vec2(textureSize(gtexture, 0)));
+        vec2 pixel = floor(labUv * vec2(textureSize(gtexture, 0)));
         float grain = ign(pixel);
         bool isSolidIce = (matId == 10117 || matId == 10118);
         bool isBlueIce = (matId == 10118);
         bool ore = !isSolidIce && (matId < 10110 || matId == 10122);
         bool oreVein = hasOreVein ? knownOreVein : (ore && isVein((matId == 10109) ? 10105 : matId, tex.rgb));
+#ifdef USE_LABPBR_SPECULAR
+        if (ore && matId != 10108 && labSpec.valid && (labSpec.isMetal || labSpec.smoothness > 0.35)) {
+            oreVein = true;
+        }
+#endif
         vec2 gloss = materialGloss(matId, tex.rgb, grain, oreVein);
 #if !defined(ACTIVE_REDSTONE) && !defined(GLOWING_ORES)
         oreVein = false;
@@ -499,7 +633,8 @@ void main() {
 #endif
         vec3 faceN = ore ? geoNormal : n;
         vec3 a = abs(faceN);
-        if ((gloss.x > 0.0 || glowOre) && max(a.x, max(a.y, a.z)) > 0.9999) {
+        bool allowGlint = !usedLabPBRNormal || glowOre || (ore && oreVein);
+        if (allowGlint && (gloss.x > 0.0 || glowOre) && max(a.x, max(a.y, a.z)) > 0.9999) {
             // Reuse the two normal bytes on axis-aligned faces:
             // axis/sign + sqrt(strength) (3+5), sharpness + ore + texel seed (2+1+5).
             int axis = a.x > 0.9999 ? 0 : (a.y > 0.9999 ? 1 : 2);
@@ -515,20 +650,40 @@ void main() {
             float sharpness = isSolidIce ? 1.0 : ((origMatId == 10109 && glowOre) ? 3.0 : (glowOre ? max(gloss.y, 2.0) : gloss.y));
             float strengthCode = (gloss.x > 0.0) ? max(1.0, round(sqrt(gloss.x) * 31.0)) : 0.0;
             vec2 code = vec2(float(face * 32) + strengthCode, sharpness * 64.0 + seed);
-            outColor1 = vec4(code / 255.0, skyLight, packBlockLightAndMat(blockLight, MAT_GLINT, ign(gl_FragCoord.xy)));
+            float ignD = ign(gl_FragCoord.xy);
+            outColor1 = vec4(code / 255.0, packSkyAndPom(skyLight, pomShadow, ignD), packBlockLightAndMat(blockLight, MAT_GLINT, ignD));
             return;
         }
         if (glowOre) {
             matId = MAT_EMISSIVE;
         }
     }
+#ifdef USE_LABPBR_SPECULAR
+    if (labSpec.valid) {
+        if (labSpec.emissive > 0.05 && matId != MAT_EMISSIVE && matId != MAT_LAVA) {
+            if (labSpec.emissive >= 0.45) {
+                matId = MAT_EMISSIVE;
+                float eT = clamp01((labSpec.emissive - 0.45) / 0.55);
+                outColor0.rgb *= mix(0.45, 0.95, eT);
+            } else {
+                blockLight = max(blockLight, 0.28 + 0.55 * labSpec.emissive);
+            }
+        } else if (matId == MAT_DEFAULT && (labSpec.smoothness > 0.45 || (labSpec.isMetal && labSpec.smoothness > 0.18))) {
+            matId = MAT_SPECULAR;
+        }
+    }
+#endif
 #endif
 #if defined(GBUFFER_TERRAIN) && defined(AUTO_NORMALS) && !defined(DIMENSION_NETHER)
-    if (matId == MAT_DEFAULT) {
+    if (matId == MAT_DEFAULT && !usedLabPBRNormal) {
         n = applyAutoNormals(n, vFeetPos, vUv);
     }
 #endif
+#ifdef GBUFFER_TERRAIN
+    outColor1 = packGbufferData(n, skyLight, blockLight, matId, gl_FragCoord.xy, pomShadow);
+#else
     outColor1 = packGbufferData(n, skyLight, blockLight, matId, gl_FragCoord.xy);
+#endif
 #endif
 }
 

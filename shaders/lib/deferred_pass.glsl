@@ -455,7 +455,9 @@ void main() {
     vec4 gbuf1 = texelFetch(colortex1, texel, 0);
 
     vec3 worldNormal;
-    float skyLight = clamp01(gbuf1.b);
+    float skyLight;
+    float pomShadow;
+    unpackSkyAndPom(gbuf1.b, skyLight, pomShadow);
     float blockLight;
     int matId;
     unpackBlockLightAndMat(gbuf1.a, blockLight, matId);
@@ -539,7 +541,33 @@ void main() {
             lin.shadowFactor *= sampleScreenSpaceShadow(linearZ, viewDist, gl_FragCoord.xy);
         }
 #endif
+#ifdef USE_VOXEL_LIGHT
+        if (!isFoliage && lin.shadowFactor > 0.01 && matId != MAT_EMISSIVE && matId != MAT_LAVA && voxelLightFade(feetPos) > 0.001) {
+            vec3 an = abs(worldNormal);
+            vec3 gN = (an.x >= an.y && an.x >= an.z) ? vec3(sign(worldNormal.x), 0.0, 0.0)
+                    : (an.y >= an.z)                 ? vec3(0.0, sign(worldNormal.y), 0.0)
+                                                     : vec3(0.0, 0.0, sign(worldNormal.z));
+            if (dot(gN, atmo.shadowLightDir) <= 0.0) {
+                lin.shadowFactor = 0.0;
+            } else {
+                ivec3 camCell = voxelCameraCell(cameraPosition);
+                ivec3 gridToWorld = camCell - VOXEL_HALF_GRID;
+                vec3 sGrid = feetPos + gN * 0.01 + fract(cameraPosition) + vec3(VOXEL_HALF_GRID);
+                ivec3 c1 = ivec3(floor(sGrid + atmo.shadowLightDir * 0.07));
+                ivec3 c2 = ivec3(floor(sGrid + atmo.shadowLightDir * 0.20));
+                if ((voxelCellInBounds(c1) && voxelSolid(c1, gridToWorld))
+                    || (voxelCellInBounds(c2) && voxelSolid(c2, gridToWorld))) {
+                    lin.shadowFactor = 0.0;
+                }
+            }
+        }
+#endif
 
+#ifdef USE_POM_SELF_SHADOW
+        if (matId != MAT_EMISSIVE && matId != MAT_LAVA) {
+            lin.shadowFactor = min(lin.shadowFactor, pomShadow);
+        }
+#endif
         float rangeRatio = viewDist / shadowDistance;
         if (matId != MAT_EMISSIVE && matId != MAT_LAVA && rangeRatio > SHADOW_FADE_START) {
             // Skylight alone leaves exposed foliage as bright as the terrain.

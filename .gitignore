@@ -3,3 +3,4 @@ dist
 /screenshots
 *__pycache__
 docs/VISUAL_REGRESSIONS.md
+docs/LABPBR_PARALLAX_PLAN.md

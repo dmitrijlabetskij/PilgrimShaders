@@ -5,7 +5,7 @@ const ivec3 workGroups = ivec3(VOXEL_CLUSTER_WG_XZ, VOXEL_CLUSTER_WG_Y, VOXEL_CL
 
 layout(rgba16f) uniform readonly image2D pilgrimVoxelLightList;
 layout(r32ui) uniform readonly uimage2D pilgrimVoxelLightCount;
-layout(r32ui) uniform writeonly uimage3D pilgrimVoxelClusters;
+layout(rg32ui) uniform writeonly uimage3D pilgrimVoxelClusters;
 
 uniform vec3 cameraPosition;
 
@@ -17,7 +17,7 @@ void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     int lightCount = min(int(imageLoad(pilgrimVoxelLightCount, ivec2(0, 0)).r), MAX_VOXEL_LIGHTS);
     if (lightCount <= 0) {
-        imageStore(pilgrimVoxelClusters, c, uvec4(0xFFFFFFFFu));
+        imageStore(pilgrimVoxelClusters, c, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
         return;
     }
 
@@ -49,15 +49,15 @@ void main() {
 
     if ((sWgMask[0] | sWgMask[1] | sWgMask[2] | sWgMask[3]
        | sWgMask[4] | sWgMask[5] | sWgMask[6] | sWgMask[7]) == 0u) {
-        imageStore(pilgrimVoxelClusters, c, uvec4(0xFFFFFFFFu));
+        imageStore(pilgrimVoxelClusters, c, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
         return;
     }
 
     vec3 bMin = vec3(c * 4 - VOXEL_HALF_GRID) + clusterOffset;
     vec3 bMax = bMin + 4.0;
 
-    int i0 = 255, i1 = 255, i2 = 255, i3 = 255;
-    float w0 = 0.0, w1 = 0.0, w2 = 0.0, w3 = 0.0;
+    int idx[8] = int[8](255, 255, 255, 255, 255, 255, 255, 255);
+    float wt[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
     for (int w = 0; w < 8; ++w) {
         uint m = sWgMask[w];
@@ -71,23 +71,28 @@ void main() {
             if (boxDistSq > posRangeSq.w) continue;
             vec2 strTie = sLightStrTie[i];
             float weight = strTie.x / (1.0 + 0.35 * boxDistSq) + strTie.y;
-            if (weight > w0) {
-                w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w0; i1 = i0; w0 = weight; i0 = i;
-            } else if (weight > w1) {
-                w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = weight; i1 = i;
-            } else if (weight > w2) {
-                w3 = w2; i3 = i2; w2 = weight; i2 = i;
-            } else if (weight > w3) {
-                w3 = weight; i3 = i;
+            if (weight > wt[7]) {
+                int pos = 7;
+                while (pos > 0 && weight > wt[pos - 1]) {
+                    wt[pos] = wt[pos - 1];
+                    idx[pos] = idx[pos - 1];
+                    --pos;
+                }
+                wt[pos] = weight;
+                idx[pos] = i;
             }
         }
     }
 
-    uint clusterBits = uint(i0)
-                     | (uint(i1) << 8u)
-                     | (uint(i2) << 16u)
-                     | (uint(i3) << 24u);
-    imageStore(pilgrimVoxelClusters, c, uvec4(clusterBits));
+    uint lo = uint(idx[0])
+            | (uint(idx[1]) << 8u)
+            | (uint(idx[2]) << 16u)
+            | (uint(idx[3]) << 24u);
+    uint hi = uint(idx[4])
+            | (uint(idx[5]) << 8u)
+            | (uint(idx[6]) << 16u)
+            | (uint(idx[7]) << 24u);
+    imageStore(pilgrimVoxelClusters, c, uvec4(lo, hi, 0u, 0u));
 }
 #else
 layout(local_size_x = 1) in;

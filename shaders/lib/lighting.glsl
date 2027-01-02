@@ -209,14 +209,15 @@ vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, float receiverDist, out fl
     vec3 startGrid = startFeet + camFrac + vec3(VOXEL_HALF_GRID);
 
     ivec3 cluster = clamp((ivec3(floor(startGrid)) + (camCell & 3)) >> 2, ivec3(0), VOXEL_CLUSTER_SIZE - 1);
-    uint clusterBits = texelFetch(pilgrimVoxelClustersSampler, cluster, 0).r;
-    if (clusterBits == 0xFFFFFFFFu) return vec3(0.0);
+    uvec2 clusterBits = texelFetch(pilgrimVoxelClustersSampler, cluster, 0).rg;
+    if (clusterBits.x == 0xFFFFFFFFu) return vec3(0.0);
 
     vec3 accum = vec3(0.0);
     bool startBlocked = false;
     int traced = 0;
-    for (int k = 0; k < 4; ++k) {
-        int idx = int((clusterBits >> uint(k * 8)) & 0xFFu);
+    for (int k = 0; k < 8; ++k) {
+        uint word = (k < 4) ? clusterBits.x : clusterBits.y;
+        int idx = int((word >> uint((k & 3) * 8)) & 0xFFu);
         if (idx >= MAX_VOXEL_LIGHTS) break;
         vec4 pStr = texelFetch(pilgrimVoxelLightListSampler, ivec2(idx, 0), 0);
         float strength = pStr.w;
@@ -232,8 +233,8 @@ vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, float receiverDist, out fl
         float edgeFade = sq(1.0 - r2 * r2);
         float atten = edgeFade / (1.0 + 0.20 * distSq);
         outUnshadowed += max(strength, 0.35) * atten * lightEdge * 2.2;
-        // Keep all four unshadowed contributions for the ambient fallback.
-        if (traced >= 3 || dot(geomNormal, lightFeet - pos) <= 0.0) continue;
+        // Keep all unshadowed contributions for the ambient fallback.
+        if (traced >= 5 || dot(geomNormal, lightFeet - pos) <= 0.0) continue;
         float dotNL = dot(worldNormal, toLight);
         if (dotNL <= 0.0) continue;
         float rawNdotL = dotNL * inversesqrt(max(distSq, 1e-4));
@@ -259,7 +260,7 @@ vec3 evalVoxelDirectLight(vec3 pos, vec3 worldNormal, out float outUnshadowed) {
 }
 #endif
 
-vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, vec3 tint) {
+vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, vec3 tint, bool isFoliage) {
 #ifndef DYNAMIC_HANDLIGHT
     return vec3(0.0);
 #else
@@ -267,10 +268,6 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, 
         return vec3(0.0);
     }
     vec3 toLight = -feetPos;
-    float dotNL = dot(worldNormal, toLight);
-    if (dotNL <= 0.0) {
-        return vec3(0.0);
-    }
     float strength = handLightLevel;
     float maxRange = max(15.0 * strength + 1.5, 5.0);
     float maxRangeSq = maxRange * maxRange;
@@ -279,11 +276,20 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, 
         return vec3(0.0);
     }
     float dist = sqrt(max(distSq, 1e-4));
-    float rawNdotL = dotNL / dist;
+    float rawNdotL = dot(worldNormal, toLight) / dist;
+    float wrapNdotL;
+    if (isFoliage) {
+        wrapNdotL = clamp((rawNdotL + 0.55) / 1.55, 0.25, 1.0);
+    } else {
+        float posNdotL = max(rawNdotL, 0.0);
+        wrapNdotL = clamp01(posNdotL * 0.78 + 0.22 * smoothstep(-0.35, 0.18, rawNdotL));
+    }
+    if (wrapNdotL <= 0.0) {
+        return vec3(0.0);
+    }
     float r2 = distSq / maxRangeSq;
     float edgeFade = sq(1.0 - r2 * r2);
     float atten = edgeFade / (1.0 + 0.20 * distSq);
-    float wrapNdotL = clamp01(rawNdotL * 0.78 + 0.22 * smoothstep(0.0, 0.18, rawNdotL));
     float vis = 1.0;
 #if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT)
     float vFade = voxelLightFade(feetPos);
@@ -292,14 +298,14 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, 
         vec3 geomNormal = (an.x >= an.y && an.x >= an.z) ? vec3(sign(worldNormal.x), 0.0, 0.0)
                         : (an.y >= an.z)                 ? vec3(0.0, sign(worldNormal.y), 0.0)
                                                          : vec3(0.0, 0.0, sign(worldNormal.z));
-        if (dot(geomNormal, toLight) <= 0.0) {
+        if (!isFoliage && dot(geomNormal, toLight) <= 0.0) {
             return vec3(0.0);
         }
         ivec3 camCell = voxelCameraCell(cameraPosition);
         ivec3 gridToWorld = camCell - VOXEL_HALF_GRID;
         vec3 camFrac = fract(cameraPosition);
         float normalBias = clamp(0.002 + 0.0004 * dist, 0.002, 0.015);
-        vec3 startGrid = feetPos + geomNormal * normalBias + camFrac + vec3(VOXEL_HALF_GRID);
+        vec3 startGrid = feetPos + (isFoliage ? vec3(0.0) : geomNormal * normalBias) + camFrac + vec3(VOXEL_HALF_GRID);
         vec3 endGrid = camFrac + vec3(VOXEL_HALF_GRID);
         bool startBlocked = voxelStartBlocked(startGrid, gridToWorld);
         float vShadow = traceVoxelSoftShadow(startGrid, startBlocked, endGrid, geomNormal, VOXEL_HALF_GRID, gridToWorld, 0.12, 1.0);
@@ -310,13 +316,17 @@ vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, 
 #endif
 }
 
+vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel, vec3 tint) {
+    return evalDynamicHandlight(feetPos, worldNormal, handLightLevel, tint, false);
+}
+
 vec3 evalDynamicHandlight(vec3 feetPos, vec3 worldNormal, float handLightLevel) {
 #ifdef COLORED_HANDLIGHT
     vec3 tint = handTint();
 #else
     vec3 tint = vec3(1.00, 0.53, 0.21);
 #endif
-    return evalDynamicHandlight(feetPos, worldNormal, handLightLevel, tint);
+    return evalDynamicHandlight(feetPos, worldNormal, handLightLevel, tint, false);
 }
 
 #if defined(DEFERRED_LIGHTING) && defined(USE_VOXEL_LIGHT)
@@ -586,9 +596,9 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
     vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N);
 #endif
 #if defined(DEFERRED_LIGHTING) && defined(COLORED_HANDLIGHT)
-    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint);
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint, isFoliage);
 #elif defined(DEFERRED_LIGHTING)
-    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21));
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21), isFoliage);
 #else
     vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel);
 #endif
@@ -651,6 +661,11 @@ vec3 shadeOverworldSurface(LightingInputs inData, AtmosphereState atmo, float su
             : (0.25 * wetness * openSky * mix(0.15, 1.0, shadow));
         vec3 skyRefl = mix(atmo.horizonColor, atmo.zenithColor, 0.5) * (fresnel * skyVis * reflWeight) * reflTint;
         color += spec * mix(vec3(1.0), inData.albedoLinear, isSpecular ? 0.5 : 0.0) + skyRefl;
+        if (isSpecular) {
+            float viewAlign = clamp01(dot(N, V));
+            vec3 localSpec = held * (pow(viewAlign, 28.0) * 0.45) + placed * (pow(viewAlign, 16.0) * 0.22);
+            color += localSpec * mix(vec3(1.0), inData.albedoLinear, 0.55) * surfaceGloss;
+        }
     }
 
     // Self-emission for glowstone, torches, lava, froglights, and sea lanterns
@@ -714,9 +729,9 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
 #ifdef DEFERRED_LIGHTING
     vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N, inData.viewDist);
 #ifdef COLORED_HANDLIGHT
-    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint);
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, inData.handTint, isFoliageMaterial(inData.matId));
 #else
-    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21));
+    vec3 held = evalDynamicHandlight(inData.feetPos, N, inData.handLightLevel, vec3(1.00, 0.53, 0.21), isFoliageMaterial(inData.matId));
 #endif
 #else
     vec3 placed = evalBlockLight(inData.blockLight, inData.feetPos, N);
@@ -750,6 +765,11 @@ vec3 shadeNetherOrEndSurface(LightingInputs inData, bool isEnd, vec3 fogCol) {
     }
 #endif
 
+    if (inData.matId == MAT_SPECULAR) {
+        float viewAlign = clamp01(dot(N, -inData.viewDir));
+        vec3 localSpec = held * (pow(viewAlign, 28.0) * 0.45) + placed * (pow(viewAlign, 16.0) * 0.22);
+        color += localSpec * mix(vec3(1.0), inData.albedoLinear, 0.55) * GLOSS_GLASS;
+    }
     if (inData.matId == MAT_EMISSIVE) {
         float emitMask = smoothstep(0.05, 0.28, emissionValue(inData.albedoLinear));
         float boost = isEnd ? 2.40 : 3.36;

@@ -171,11 +171,14 @@ void main() {
 
 uniform sampler2D gtexture;
 uniform sampler2D depthtex1;
-#ifdef TRACE_ICE
 uniform sampler2D colortex4;
+#ifdef TRACE_ICE
 #if !defined(CLOUDS_ENABLED) || defined(DIMENSION_NETHER) || defined(DIMENSION_END)
 uniform float viewWidth;
 #endif
+#endif
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+uniform mat4 gbufferModelView;
 #endif
 #ifdef READ_BOUNDARIES
 #include "/lib/volume_grid.glsl"
@@ -554,6 +557,8 @@ void main() {
     }
 
     vec4 outRgba;
+    bool applyRefraction = false;
+    vec3 refractedBg = vec3(0.0);
     float handLightLevel = getHandLightLevel();
     if (vIsWater > 0.5) {
         // Compute water-only path distance (air distance from eye to surface is excluded)
@@ -569,6 +574,7 @@ void main() {
             }
         }
         vec3 worldMod64 = getWorldPosMod64(vFeetPos, cameraPosition);
+        vec3 waterNormal;
         outRgba = shadeOverworldWater(
             albedoLinear,
             worldMod64,
@@ -586,8 +592,27 @@ void main() {
             nightVision,
             atmo,
             frameTimeCounter,
-            getCelestialProjection()
+            getCelestialProjection(),
+            waterNormal
         );
+        if (isEyeInWater != 1) {
+            applyRefraction = true;
+            vec2 screenSize = vec2(textureSize(colortex4, 0));
+            vec2 screenUv = gl_FragCoord.xy / screenSize;
+            vec3 rippleDeltaView = mat3(gbufferModelView) * (waterNormal - baseNormal);
+            vec2 refractShift = rippleDeltaView.xy * (0.16 * clamp(waterPathDist + 0.15, 0.15, 1.2) / max(vWaterLinearZ * 0.25 + 0.75, 0.75));
+            refractShift = clamp(refractShift, vec2(-0.022), vec2(0.022));
+            vec2 halfTexel = vec2(0.5) / screenSize;
+            vec2 refractUv = clamp(screenUv + refractShift, halfTexel, vec2(1.0) - halfTexel);
+            float refrDepth = textureLod(depthtex1, refractUv, 0.0).r;
+            if (refrDepth < 0.999999) {
+                float refrLinearZ = 1.0 / (vDepthCoeff.x * refrDepth + vDepthCoeff.y);
+                if (refrLinearZ < vWaterLinearZ - 0.05) {
+                    refractUv = screenUv;
+                }
+            }
+            refractedBg = textureLod(colortex4, refractUv, 0.0).rgb;
+        }
     } else {
         // Stained glass, ice, slime, honey, portal: sharp Fresnel sky reflection + clean tint
         float alpha = glassAlpha;
@@ -644,7 +669,12 @@ void main() {
         isEyeInWater, eyeBrightnessSmooth, nightVision, blindness, darknessFactor
     );
     outRgba.rgb = cloudSurface(outRgba.rgb, viewDir, viewDist, atmo);
-    outColor0 = composeTranslucent(outRgba.rgb, outRgba.a, iceWeight);
+    if (applyRefraction) {
+        outRgba.rgb = mix(refractedBg, outRgba.rgb, outRgba.a);
+        outColor0 = vec4(max(outRgba.rgb, vec3(0.0)), 1.0);
+    } else {
+        outColor0 = composeTranslucent(outRgba.rgb, outRgba.a, iceWeight);
+    }
 #endif
 }
 

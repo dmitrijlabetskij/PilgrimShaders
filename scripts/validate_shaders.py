@@ -163,11 +163,24 @@ def validate_iris_shaders(tmp_dir: pathlib.Path) -> int:
             "AUTO_NORMALS", "SURFACE_PARALLAX", "ROUNDED_RAIN", "FINE_SNOW", "RAIN_SPLASHES",
             "GLASS_SHADOWS", "VOXEL_LIGHTING", "VOXEL_TEMPORAL", "MASKED_EMISSION",
             "DIRECTIONAL_BLOCK_LIGHT", "LIGHT_GRID_CACHE", "VOXEL_SHADOW_LOD",
+            "LABPBR_NORMALS", "LABPBR_SPECULAR", "POM_ENABLED", "POM_SELF_SHADOW",
         )},
         # all_on: all optional modules enabled simultaneously
         {"GLOWING_ORES": "DEF", "SHADOW_PCSS": "1"},
     ]
     variants.extend({"SHADOW_PCSS": "1", "SHADOW_SAMPLES": str(taps)} for taps in (2, 3, 4))
+    for lab_opts in (
+        {"POM_MODE": "0"},
+        {"POM_MODE": "1"},
+        {"POM_SELF_SHADOW": "UNDEF"},
+        {"POM_ENABLED": "UNDEF"},
+        {"LABPBR_NORMALS": "UNDEF"},
+    ):
+        for name in ("gbuffers_terrain", "deferred2"):
+            link(SHADERS_DIR / name, lab_opts, features + ["MC_NORMAL_MAP"])
+    for lab_macros in (["MC_NORMAL_MAP", "MC_SPECULAR_MAP"], ["MC_SPECULAR_MAP"]):
+        for name in ("gbuffers_terrain", "deferred2"):
+            link(SHADERS_DIR / name, {}, features + lab_macros)
     for options in variants:
         for name in ("deferred", "deferred1", "deferred2", "composite", "gbuffers_water", "gbuffers_entities_translucent",
                      "gbuffers_terrain", "gbuffers_hand", "shadow", "shadow_solid", "shadow_cutout",

@@ -2,13 +2,35 @@
 #define LIB_PACKING_GLSL
 
 #include "/lib/math.glsl"
+#include "/lib/modules/labpbr_options.glsl"
 
 // =============================================================================
 // Ultra-Compact G-Buffer Packing (32-bit colortex1 RGBA8)
 //   .rg : World-space Octahedral Normal (bit-exact for all 6 cube faces)
-//   .b  : Sky Light (8-bit unorm)
+//   .b  : Sky Light (8-bit unorm, or 4-bit Sky + 4-bit POM shadow when USE_POM_SELF_SHADOW)
 //   .a  : Perceptual Block Light (5-bit, 32 levels + IGN dither) | MatID (3-bit)
 // =============================================================================
+
+float packSkyAndPom(float skyLight, float pomShadow, float dither01) {
+#ifdef USE_POM_SELF_SHADOW
+    float skyQ = clamp(floor(clamp01(skyLight) * 15.0 + dither01), 0.0, 15.0);
+    float pomQ = clamp(round(clamp01(pomShadow) * 15.0), 0.0, 15.0);
+    return (skyQ * 16.0 + pomQ) / 255.0;
+#else
+    return clamp01(skyLight);
+#endif
+}
+
+void unpackSkyAndPom(float packedBlue, out float skyLight, out float pomShadow) {
+#ifdef USE_POM_SELF_SHADOW
+    int packedInt = int(round(clamp01(packedBlue) * 255.0));
+    skyLight = float(packedInt >> 4) / 15.0;
+    pomShadow = float(packedInt & 15) / 15.0;
+#else
+    skyLight = clamp01(packedBlue);
+    pomShadow = 1.0;
+#endif
+}
 
 vec2 octEncode(vec3 n) {
     float l1 = abs(n.x) + abs(n.y) + abs(n.z);
@@ -45,12 +67,17 @@ void unpackBlockLightAndMat(float packedAlpha, out float blockLight, out int mat
     blockLight = blPerceptual * blPerceptual;
 }
 
-vec4 packGbufferData(vec3 worldNormal, float skyLight, float blockLight, int matId, vec2 fragCoord) {
+vec4 packGbufferData(vec3 worldNormal, float skyLight, float blockLight, int matId, vec2 fragCoord, float pomShadow) {
+    float dither = ign(fragCoord);
     return vec4(
         octEncode(worldNormal),
-        clamp01(skyLight),
-        packBlockLightAndMat(blockLight, matId, ign(fragCoord))
+        packSkyAndPom(skyLight, pomShadow, dither),
+        packBlockLightAndMat(blockLight, matId, dither)
     );
+}
+
+vec4 packGbufferData(vec3 worldNormal, float skyLight, float blockLight, int matId, vec2 fragCoord) {
+    return packGbufferData(worldNormal, skyLight, blockLight, matId, fragCoord, 1.0);
 }
 
 void unpackGbufferData(vec4 gbuf1, out vec3 worldNormal, out float skyLight, out float blockLight, out int matId) {

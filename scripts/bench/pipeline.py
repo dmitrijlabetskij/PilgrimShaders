@@ -15,12 +15,14 @@ SURFACE_PARALLAX AUTO_NORMALS MASKED_EMISSION GLOWING_ORES ORE_GLINTS SOLID_GLIN
 TERRAIN_GLINTS GRAIN_GLINTS WEATHER_SHADOWS GLASS_SHADOWS SCREEN_SPACE_SHADOWS
 CLOUDS_ENABLED ROUNDED_RAIN RAIN_SPLASHES FINE_SNOW WAVE_ANIMATION DYNAMIC_HANDLIGHT
 GOD_RAYS ICE_THICKNESS GLASS_THICKNESS FXAA
+LABPBR_NORMALS LABPBR_SPECULAR POM_ENABLED POM_SELF_SHADOW
 """.split())
 DEFAULTS = TOGGLES - {"LIGHT_GRID_CACHE", "VOXEL_HALF_RES", "VOXEL_TEMPORAL", "GLOWING_ORES"}
 # All scenarios use fixed Iris slider values, including the 24-block voxel grid.
 SLIDERS = {"COLOR_VIEW_DISTANCE": "72", "VOXEL_LIGHT_DISTANCE": "24", "SHADOW_SAMPLES": "3",
            "SHADOW_PCSS": "0", "SHADOW_DISTORTION": "0.78", "LIGHT_WARMTH": "0.00", "AMBIENT_LIGHT": "1.00",
-           "EXPOSURE": "1.00", "SATURATION": "1.12", "CONTRAST": "1.08", "FOG_DENSITY": "0.85", "TONEMAP_MODE": "0"}
+           "EXPOSURE": "1.00", "SATURATION": "1.12", "CONTRAST": "1.08", "FOG_DENSITY": "0.85", "TONEMAP_MODE": "0",
+           "POM_MODE": "0", "POM_DEPTH": "0.12", "POM_DISTANCE": "24", "POM_SAMPLES": "16"}
 DEFINE = re.compile(r"^[ \t]*(?://)?#define\s+(\w+)\b[^\n]*", re.M)
 
 
@@ -152,7 +154,7 @@ class Pipeline:
             tex["pilgrimVoxelBlocks"] = gl.Texture("uint", (64,32,64))
             tex["pilgrimVoxelLightList"] = gl.Texture("half", (256,2))
             tex["pilgrimVoxelLightCount"] = gl.Texture("uint", (1,1))
-            tex["pilgrimVoxelClusters"] = gl.Texture("uint", (12,8,12))
+            tex["pilgrimVoxelClusters"] = gl.Texture("uvec2", (12,8,12))
             tex["pilgrimVoxelGI0"] = gl.Texture("half", (64,32,64))
             tex["pilgrimVoxelGI1"] = gl.Texture("half", (64,32,64))
         tex["boundaryImage"] = gl.Texture("uint", (5,20,21))
@@ -275,7 +277,7 @@ class Pipeline:
         if self.grid:
             self.add(light,groups=self.groups)
         self.add(light,"light")
-        if not self.dim and opt["ICE_THICKNESS"]:
+        if not self.dim:
             self.add("deferred3","colortex4")
         self.copy("depthtex0","depthtex1")
         for mesh in ("water","glass"):

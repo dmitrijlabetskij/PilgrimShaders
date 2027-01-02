@@ -33,9 +33,12 @@ uniform mat3 normalMatrix;
 uniform vec3 chunkOffset;
 
 uniform mat4 gbufferModelViewInverse;
-#ifdef FORWARD_SHADOWS
+#if defined(FORWARD_SHADOWS) || (defined(FORWARD_VERTEX_LIT) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END))
 uniform mat4 shadowModelView;
 uniform mat4 shadowProjection;
+#endif
+#if defined(FORWARD_VERTEX_LIT) && !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+uniform sampler2DShadow shadowtex0;
 #endif
 uniform vec3 sunPosition;
 uniform vec3 shadowLightPosition;
@@ -122,7 +125,29 @@ void main() {
     vlin.feetPos = vFeetPos;
     vlin.skyLight = vLm.y;
     vlin.blockLight = vLm.x;
+#if !defined(DIMENSION_NETHER) && !defined(DIMENSION_END)
+    float vShadow = 0.0;
+    if (vLm.y > DIRECT_SKYLIGHT_MIN && atmo.shadowFade > 0.001) {
+        vec3 sClip = (shadowProjection * shadowModelView * vec4(vFeetPos, 1.0)).xyz;
+        float r = length(sClip.xy);
+        if (r < SHADOW_MAP_EDGE) {
+            sClip.xy /= shadowDistortFactor(r);
+            sClip.z *= 0.5;
+            vec3 sUV = sClip * 0.5 + 0.5;
+            if (sUV.z > 0.0 && sUV.z < 1.0) {
+                sUV.z -= 0.0005;
+                vShadow = texture(shadowtex0, sUV);
+            } else {
+                vShadow = mix(0.65, 1.0, clamp01(vLm.y));
+            }
+        } else {
+            vShadow = mix(0.65, 1.0, clamp01(vLm.y));
+        }
+    }
+    vlin.shadowFactor = vShadow;
+#else
     vlin.shadowFactor = 1.0;
+#endif
     vlin.matId = MAT_DEFAULT;
     vlin.handLightLevel = getHandLightLevel();
     vlin.nightVision = nightVision;
